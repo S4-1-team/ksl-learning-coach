@@ -10,10 +10,25 @@
 *.sqlite
 *.sqlite3
 
-# 비밀값
-.env
+# 키포인트 캐시
+*.npy
+*.npz
 
-# 설치 폴더, 캐시
+# 모델 체크포인트
+*.pt
+*.pth
+*.ckpt
+*.onnx
+
+# 비밀값 (.env.example은 올림)
+.env
+.env.*
+!.env.example
+
+# 설치 폴더, 캐시, 빌드 결과
 .venv/
 __pycache__/
 node_modules/
+dist/
+.ipynb_checkpoints/
+.DS_Store
