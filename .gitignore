@@ -3,9 +3,11 @@
 *.webm
 *.mov
 *.avi
+*.mkv
+*.m4v
 
-# 데이터, DB
-/data/
+# 데이터, DB (data/ 는 어느 위치의 data 폴더든 막음)
+data/
 *.db
 *.sqlite
 *.sqlite3
@@ -19,11 +21,19 @@
 *.pth
 *.ckpt
 *.onnx
+*.pkl
+*.joblib
+*.h5
+*.safetensors
 
 # 비밀값 (.env.example은 올림)
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+secrets/
+credentials*.json
 
 # 설치 폴더, 캐시, 빌드 결과
 .venv/
@@ -31,4 +41,11 @@ __pycache__/
 node_modules/
 dist/
 .ipynb_checkpoints/
+.pytest_cache/
+.ruff_cache/
+*.log
 .DS_Store
+
+# 에디터
+.idea/
+.vscode/
