@@ -15,7 +15,7 @@
 ## 폴더 구조
 
 ```
-frontend/   React + Vite 웹앱 (웹캠·MediaPipe·학습 화면)
+frontend/   웹앱 (웹캠·MediaPipe·학습 화면)
 server/     FastAPI 판정·기록 서버 (SQLite)
 ml/         전처리, 기준선 A(DTW), 오류 합성, 모델 B(1D-CNN), 실험 노트북
 shared/     JS·Python 공통 테스트 파일 (JSON)
@@ -26,7 +26,7 @@ docs/       회의록, 설계 문서
 
 | 구분 | 사용 기술 |
 | --- | --- |
-| 프런트엔드 | React, Vite, MediaPipe Hand/Pose Landmarker |
+| 프런트엔드 | MediaPipe Hand/Pose Landmarker · 프레임워크 미정 (React + Vite 또는 바닐라 JS) |
 | 서버 | Python, FastAPI, SQLite |
 | 학습 | PyTorch, Colab |
 
@@ -40,6 +40,7 @@ docs/       회의록, 설계 문서
 
 - `main` 직접 push 금지, PR로만 병합 (작성자 외 1명 리뷰)
 - 공통 테스트 파일(`shared/`)을 바꾸는 PR은 JS·Python 테스트 모두 통과 확인
+- 판정 API 형식, 단어 ID, 요소별 라벨, 기록 스키마, 평가 분할, 정책 공통 테스트 파일을 바꾸는 PR은 담당자 포함 2명 승인
 - 커밋 접두어: `feat` / `fix` / `exp` / `docs` / `test`
 - 팀원과 맞춰야 할 내용은 웬만하면 담당자가 직접 결정하고, 결정 사항은 노션에 최신화
 
@@ -47,7 +48,7 @@ docs/       회의록, 설계 문서
 
 | 이름 | 역할 |
 | --- | --- |
-| 최재혁 (팀장) | FastAPI·SQLite 서버, 회원/게스트 기록 분리, 개인정보·일정 관리 |
-| 최민기 | 오류 유형·합성 생성기, 1D-CNN 모델 B, 촬영자 분리 평가 |
-| 이승혜 | 데이터 확인·전처리, DTW 기준선 A, P1~P3 정책·시뮬레이터 |
-| 이서현 | 웹캠·MediaPipe 추출·전송, 학습·피드백 화면, 웹캠 환경 시험 |
+| 최재혁 (팀장) | 서버·기록·개인정보: FastAPI·SQLite 서버, 판정 요청·응답 처리, 회원/게스트 경계, 개인정보 확인, 일정 관리 |
+| 최민기 | 합성·모델·평가: 오류 합성 생성기, 1D-CNN 모델 B, 촬영자 분리 평가, shape_group 값 |
+| 이승혜 | 데이터·기준선·추천: 데이터 확인·전처리, DTW 기준선 A, P1~P3 정책·공통 테스트 파일·시뮬레이터, position_zone 값 |
+| 이서현 | 웹캠·브라우저·화면: 촬영 화면, MediaPipe 추출·전송, 손 좌우 판정, 결과 화면, 게스트 저장, 웹캠 환경 시험 |
