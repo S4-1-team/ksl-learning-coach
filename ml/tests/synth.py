@@ -5,7 +5,7 @@ W, H = 640, 480
 
 
 def make_hand(wrist_xy, scale=0.08, bend=0.0):
-    """비율 좌표로 손 21점을 만든다. bend가 클수록 손가락을 굽힘 (0 = 쭉 편 손)."""
+    """비율 좌표로 손 21점을 만든다. bend가 클수록 손가락을 굽힘 (0 = 쫙 편 손)."""
     pts = [np.array(wrist_xy, dtype=float)]
     bases = np.linspace(-0.6, 0.6, 5)  # 손가락 방향 (라디안)
     for f, ang in enumerate(bases):
@@ -13,7 +13,7 @@ def make_hand(wrist_xy, scale=0.08, bend=0.0):
         p = pts[0].copy()
         for j in range(4):
             if j >= 1 and f > 0:
-                # 굽히면 방향이 손바닥 쪽으로 꺪인다
+                # 굽히면 방향이 손바닥 쪽으로 꺾인다
                 rot = bend * j
                 c, s = np.cos(rot), np.sin(rot)
                 d = np.array([c * d[0] - s * d[1], s * d[0] + c * d[1]])
