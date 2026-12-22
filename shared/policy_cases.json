@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "words": [
+    {"id": "w01", "shape_group": "A", "position_zone": "face"},
+    {"id": "w02", "shape_group": "B", "position_zone": "torso"},
+    {"id": "w03", "shape_group": "A", "position_zone": "torso"},
+    {"id": "w04", "shape_group": "C", "position_zone": "face"},
+    {"id": "w05", "shape_group": "B", "position_zone": "head_above"}
+  ],
+  "summarize_cases": [
+    {
+      "name": "보류는 빼고 요소별 최근 5회만 남김",
+      "attempts": [
+        {"word_id": "w01", "shape_verdict": "hold", "position_verdict": "hold", "hold_reason": "HAND_NOT_VISIBLE"},
+        {"word_id": "w01", "shape_verdict": "wrong", "position_verdict": "correct", "hold_reason": null}
+      ],
+      "expected": {"last_word_id": "w01", "results": {"w01": {"shape": ["wrong"], "position": ["correct"]}}}
+    }
+  ],
+  "recommend_cases": [
+    {
+      "name": "기록 없음: words 순서대로",
+      "policy": "P1",
+      "summary": {"last_word_id": null, "results": {}},
+      "expected": ["w01", "w02", "w03", "w04", "w05"]
+    },
+    {
+      "name": "P1: 직전 단어 다음부터, 습득한 단어(w02)는 뺌",
+      "policy": "P1",
+      "summary": {"last_word_id": "w01", "results": {"w01": {"shape": ["correct"], "position": ["correct"]}, "w02": {"shape": ["correct", "correct", "correct", "correct", "correct"], "position": ["correct", "correct", "correct", "wrong", "correct"]}}},
+      "expected": ["w03", "w04", "w05", "w01"]
+    },
+    {
+      "name": "P2: 직전 단어에 틀림이 있으면 그 단어 먼저",
+      "policy": "P2",
+      "summary": {"last_word_id": "w01", "results": {"w01": {"shape": ["wrong"], "position": ["correct"]}}},
+      "expected": ["w01", "w02", "w03", "w04", "w05"]
+    },
+    {
+      "name": "P3: 수형 오답 → 같은 shape_group(A)의 다른 단어",
+      "policy": "P3",
+      "summary": {"last_word_id": "w01", "results": {"w01": {"shape": ["wrong"], "position": ["correct"]}}},
+      "expected": ["w03"]
+    },
+    {
+      "name": "P3: 수위 오답 → 같은 position_zone(face)의 다른 단어",
+      "policy": "P3",
+      "summary": {"last_word_id": "w01", "results": {"w01": {"shape": ["correct"], "position": ["wrong"]}}},
+      "expected": ["w04"]
+    },
+    {
+      "name": "P3: 같은 태그 후보가 없으면 P2처럼",
+      "policy": "P3",
+      "summary": {"last_word_id": "w04", "results": {"w04": {"shape": ["wrong"], "position": ["correct"]}}},
+      "expected": ["w04", "w05", "w01", "w02", "w03"]
+    }
+  ]
+}
