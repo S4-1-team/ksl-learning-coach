@@ -15,7 +15,7 @@
 ## 폴더 구조
 
 ```
-frontend/   웹앱 (웹캠·MediaPipe·학습 화면)
+frontend/   React + Vite 웹앱 (웹캠·MediaPipe·학습 화면)
 server/     FastAPI 판정·기록 서버 (SQLite)
 ml/         전처리, 기준선 A(DTW), 오류 합성, 모델 B(1D-CNN), 실험 노트북
 shared/     JS·Python 공통 테스트 파일 (JSON)
@@ -26,7 +26,7 @@ docs/       회의록, 설계 문서
 
 | 구분 | 사용 기술 |
 | --- | --- |
-| 프런트엔드 | MediaPipe Hand/Pose Landmarker · 프레임워크 미정 (React + Vite 또는 바닐라 JS) |
+| 프런트엔드 | React + Vite (담당자가 안 써 봤으면 바닐라 JS), MediaPipe Hand/Pose Landmarker |
 | 서버 | Python, FastAPI, SQLite |
 | 학습 | PyTorch, Colab |
 
@@ -38,10 +38,16 @@ docs/       회의록, 설계 문서
 
 ## 협업 규칙
 
-- `main` 직접 push 금지, PR로만 병합 (작성자 외 1명 리뷰)
-- 공통 테스트 파일(`shared/`)을 바꾸는 PR은 JS·Python 테스트 모두 통과 확인
-- 판정 API 형식, 단어 ID, 요소별 라벨, 기록 스키마, 평가 분할, 정책 공통 테스트 파일을 바꾸는 PR은 담당자 포함 2명 승인
-- 커밋 접두어: `feat` / `fix` / `exp` / `docs` / `test`
+자세한 내용은 노션 '팀 규칙' 페이지를 따릅니다.
+
+- `main` 직접 push 금지, PR로만 병합 (팀원 1명 승인, 본인 PR은 본인이 승인하지 않음)
+- 판정 API 형식, 단어 ID, 요소별 라벨, 기록 스키마, 평가 분할, 정책 공통 테스트 파일을 바꾸는 PR은 담당 영역 팀원 포함 2명 승인
+- 공통 테스트 파일(`shared/`)을 바꾸는 PR은 JS·Python 테스트 모두 통과 확인. 정책을 바꿀 때는 테스트 파일을 먼저 고침
+- 브랜치: `종류/영역-내용` (예: `feat/web-countdown`, `fix/server-judge-400`), 3일 안에 PR
+- 커밋: `종류(영역): 한 줄 요약` (예: `feat(web): 촬영 3초 카운트다운`)
+  - 종류: `feat` 기능 · `fix` 수정 · `exp` 실험 · `docs` 문서
+  - 영역: `web` · `server` · `judge`(기준선 A·모델 B) · `policy` · `synth`(합성) · `eval`
+- PR 제목은 `[영역] 내용`, 본문은 "무엇을 / 왜 / 어떻게 확인했나" 세 줄. 병합은 squash, 병합 후 브랜치 삭제
 - 팀원과 맞춰야 할 내용은 웬만하면 담당자가 직접 결정하고, 결정 사항은 노션에 최신화
 
 ## 팀원
