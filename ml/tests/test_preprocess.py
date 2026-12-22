@@ -1,0 +1,95 @@
+import numpy as np
+
+from judge.preprocess import (
+    N_HAND,
+    N_POINTS,
+    assign_hands,
+    joint_angles,
+    normalize_hand,
+    preprocess_sequence,
+    resample,
+    resample_sequence,
+    to_pixels,
+)
+from synth import H, W, make_body, make_hand, make_sign
+
+
+def test_hand_side_follows_body_wrist_not_label():
+    body = make_body()
+    # 사용자 왼손목은 화면 오른쪽(x 큼). 손 하나를 왼손목 가까이에 둔다
+    lw = body["l_wrist"][:2]
+    hands = assign_hands(body, [{"points": make_hand(lw), "score": 0.9}], W, H)
+    assert hands["l_hand"] is not None and hands["r_hand"] is None
+
+
+def test_two_crossed_hands_are_not_both_assigned_to_one_side():
+    body = make_body()
+    lw, rw = body["l_wrist"][:2], body["r_wrist"][:2]
+    # 순서를 바꿔 넣어도 각각 가까운 쪽으로 배정
+    hands = assign_hands(body, [{"points": make_hand(rw)}, {"points": make_hand(lw)}], W, H)
+    assert np.allclose(hands["l_hand"][0][0], to_pixels(lw, W, H))
+    assert np.allclose(hands["r_hand"][0][0], to_pixels(rw, W, H))
+
+
+def test_no_assignment_without_body_wrists():
+    body = make_body()
+    body["l_wrist"][2] = 0.1  # 안 보임
+    hands = assign_hands(body, [{"points": make_hand((0.5, 0.5))}], W, H)
+    assert hands == {"l_hand": None, "r_hand": None}
+
+
+def test_hand_normalization_removes_position_and_size():
+    a = to_pixels(make_hand((0.3, 0.4), scale=0.05), W, H)
+    b = to_pixels(make_hand((0.7, 0.6), scale=0.10), W, H)
+    assert np.allclose(normalize_hand(a), normalize_hand(b), atol=1e-6)
+
+
+def test_joint_angles_straight_vs_bent():
+    straight = joint_angles(to_pixels(make_hand((0.5, 0.5), bend=0.0), W, H))
+    bent = joint_angles(to_pixels(make_hand((0.5, 0.5), bend=0.6), W, H))
+    assert straight.shape == (15,)
+    # 검지~소지의 둘째·셋째 관절은 굽히면 각도가 작아진다
+    assert (bent[4:] <= straight[4:] + 1e-6).all() and bent[5] < straight[5] - 10
+
+
+def test_pixel_conversion_keeps_aspect_ratio():
+    # 비율 좌표로 같은 0.1 차이라도 가로·세로 픽셀 거리는 다르다
+    p = to_pixels([[0.0, 0.0], [0.1, 0.0], [0.0, 0.1]], W, H)
+    assert np.isclose(np.linalg.norm(p[1] - p[0]), 64) and np.isclose(np.linalg.norm(p[2] - p[0]), 48)
+
+
+def test_sequence_shapes_and_mask():
+    frames = make_sign(n=20)
+    frames[5]["hands"] = []  # 손을 못 찾은 프레임
+    raw = preprocess_sequence(frames, W, H)
+    assert raw["hand_shape_raw"].shape == (20, 2, N_HAND, 2)
+    assert raw["mask_raw"].shape == (20, N_POINTS)
+    r = N_HAND  # 오른손 시작 칸
+    assert raw["mask_raw"][4, r] == 1 and raw["mask_raw"][5, r] == 0
+    assert raw["mask_raw"][:, 0].sum() == 0  # 왼손은 없음
+    assert (raw["position_raw"][5] == 0).all()  # 몸 손목으로 대신하지 않음
+
+
+def test_position_is_relative_to_shoulders():
+    body = make_body(center=(0.5, 0.55), shoulder=0.25)
+    frames = make_sign(n=5, path=lambda t: (0.5, 0.55), body=body)  # 손목을 양어깨 중점에
+    raw = preprocess_sequence(frames, W, H)
+    assert np.allclose(raw["position_raw"][:, 1], 0, atol=1e-9)
+
+
+def test_resample_length_and_gap_interpolation():
+    v = np.arange(10, dtype=float)
+    valid = np.ones(10, dtype=bool)
+    valid[4] = False
+    res, ok = resample(v, valid, t=19)
+    assert res.shape == (19,) and ok.all()
+    assert np.allclose(res, np.linspace(0, 9, 19))
+
+
+def test_resample_sequence_output_shapes():
+    out = resample_sequence(preprocess_sequence(make_sign(n=47), W, H))
+    assert out["hand_shape"].shape == (32, 2, N_HAND, 2)
+    assert out["hand_angle"].shape == (32, 2, 15)
+    assert out["position"].shape == (32, 2, 2)
+    assert out["mask"].shape == (32, N_POINTS)
+    assert out["mask"][:, N_HAND].all() and not out["mask"][:, 0].any()
