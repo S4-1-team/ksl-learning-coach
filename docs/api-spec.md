@@ -34,12 +34,12 @@
 - 오류 응답 형식 (모든 엔드포인트 공통):
 
 ```json
-{ "error": { "code": "INVALID_FRAMES", "message": "프레임이 너무 적습니다 (최소 10개)" } }
+{ "error": { "code": "INVALID_FRAMES", "message": "frames가 비어 있습니다" } }
 ```
 
 | HTTP | code 예시 | 뜻 |
 | --- | --- | --- |
-| 400 | `INVALID_FRAMES`, `INVALID_WORD_ID` | 요청 형식이 틀림 |
+| 400 | `INVALID_FRAMES`, `INVALID_WORD_ID` | 요청 형식이 틀림 (프레임이 있지만 부족한 경우는 오류가 아니라 `TOO_FEW_FRAMES` 보류) |
 | 401 | `UNAUTHORIZED` | 회원 전용 API인데 토큰 없음·만료 |
 | 404 | `WORD_NOT_FOUND` | 없는 단어 |
 | 422 | `UNPROCESSABLE_KEYPOINTS` | 형식은 맞지만 판정할 수 없는 입력 |
@@ -49,21 +49,21 @@
 
 MediaPipe가 뽑은 좌표를 **가공하지 않은 원본 그대로** 보낸다. 정규화(수형은 손목 기준, 수위는 어깨 너비 기준)는 서버의 전처리 모듈(담당 이승혜)에서 한다.
 
-- **손**: Hand Landmarker 21점. 키는 `l_hand`, `r_hand`. 각 손은 `confidence`(손 하나당 1개)와 `points`(`[x, y, z]` 21개)를 가진다. (결정 12)
-- **몸(상체)**: 7점. 번호 대신 **이름 키**를 쓴다. `nose`, `l_shoulder`, `r_shoulder`, `l_elbow`, `r_elbow`, `l_wrist`, `r_wrist`. 값은 `[x, y, z, visibility]`이고 **점마다 visibility**가 있다. (결정 2, 3, 12)
-- **좌우는 사용자 기준**이다. 사용자의 왼손이 `l_hand`다. (결정 11) MediaPipe의 Left/Right 라벨은 거울 영상을 가정하고 붙으므로, 프런트가 사용자 기준으로 맞춰서 보낸다.
+- **몸(상체)** `body`: 7점. 번호 대신 **이름 키**를 쓴다. `nose`, `l_shoulder`, `r_shoulder`, `l_elbow`, `r_elbow`, `l_wrist`, `r_wrist`. 값은 `[x, y, z, visibility]` **4칸**이고 **점마다 visibility**가 있다. 좌우는 **사용자 기준**이다. (결정 2, 3, 11, 12)
+- **손** `hands`: 찾은 손만 담은 **목록(0~2개)**. 각 손은 `points`(Hand Landmarker 21점, `[x, y, z]`)와 `score`(손 하나당 신뢰도 1개)를 가진다.
+- **손의 좌우는 프런트가 정하지 않는다.** MediaPipe의 Left/Right 라벨도 보내지 않는다. 서버 전처리가 손목이 몸의 `l_wrist`·`r_wrist` 중 어디에 가까운지 보고 사용자 기준 `l_hand`·`r_hand`로 나눈다. (`docs/data-format.md`)
+- **화면 반전 전** 키포인트를 보낸다. 화면만 거울처럼 보여 주고, 보내는 좌표는 뒤집지 않는다.
 - 좌표계: MediaPipe 정규화 좌표 (x, y는 0~1, 이미지 왼쪽 위가 원점)
 - 소수점은 4자리까지 (전송 크기 절약)
-- 못 찾은 손·점은 `null`
+- 못 찾은 몸 점은 `null`, 못 찾은 손은 `hands` 목록에 넣지 않는다 (둘 다 없으면 `[]`)
 
 ```json
 {
   "t": 0,
-  "hands": {
-    "l_hand": null,
-    "r_hand": { "confidence": 0.97, "points": [[0.5123, 0.6431, -0.0102], "... 총 21개 ..."] }
-  },
-  "pose": {
+  "hands": [
+    { "points": [[0.3012, 0.8090, -0.0102], "... 총 21개 ..."], "score": 0.97 }
+  ],
+  "body": {
     "nose":       [0.5001, 0.3012, -0.4410, 0.99],
     "l_shoulder": [0.6102, 0.5120, -0.2200, 0.98],
     "r_shoulder": [0.3901, 0.5101, -0.2100, 0.98],
@@ -75,13 +75,13 @@ MediaPipe가 뽑은 좌표를 **가공하지 않은 원본 그대로** 보낸다
 }
 ```
 
-`t`는 촬영 시작 후 경과 시간(밀리초)이다. 필드 이름(`confidence`, `points`)은 제안이며, 결정 2·3·12의 내용(이름 키, 점마다 visibility, 손 하나당 1개 신뢰도, 못 찾으면 null)은 그대로 따른다.
+`t`는 촬영 시작 후 경과 시간(밀리초)이다. 필드 이름(`body`, `hands`, `points`, `score`)은 전처리 코드(`ml/judge/preprocess.py`, PR #14)의 입력에 맞췄다.
 
 **영상 크기가 필요하다.** 수위는 비율 좌표를 픽셀로 바꿔서 계산해야 한다. (결정 10) 비율 좌표는 가로·세로 척도가 달라서 그대로 거리를 재면 왜곡되기 때문이다. 그래서 `capture`에 영상 `width`, `height`를 함께 보낸다. (5.3)
 
 `결정 필요`
 - 촬영 프레임레이트와 길이 (제안: 15~30fps, 최대 5초 → 최대 150프레임)
-- `mirrored` 필드: 좌우를 사용자 기준 이름으로 보내기로 했으므로(결정 11) 이 필드가 여전히 필요한지 확인
+- `mirrored` 필드: 반전 전 좌표를 보내기로 하면 필요 없는 값이다. 뺄지 확인
 - 좌표 종류: 이미지 정규화 좌표만 쓸지, 월드 좌표(미터)도 보낼지
 
 ## 5. 엔드포인트
@@ -97,15 +97,25 @@ MediaPipe가 뽑은 좌표를 **가공하지 않은 원본 그대로** 보낸다
 ```json
 {
   "words": [
-    { "word_id": 1234, "gloss": "안녕하세요", "order": 1 }
+    { "id": "w01", "gloss": "안녕하세요", "order": 1, "shape_group": "A", "position_zone": "face" }
   ]
 }
 ```
 
+| 필드 | 설명 |
+| --- | --- |
+| `id` | 단어 ID (문자열). 판정 요청과 기록의 `word_id`와 같은 값 |
+| `gloss` | 단어 이름 |
+| `order` | 기본 학습 순서. 목록도 이 순서로 보낸다 |
+| `shape_group` | 수형이 비슷한 단어 그룹. 아직 없으면 빈 문자열 |
+| `position_zone` | `head_above` / `face` / `torso`. 아직 없으면 빈 문자열 |
+
+`id`, `shape_group`, `position_zone`은 브라우저의 추천 함수가 그대로 쓴다. (`docs/test-format.md`) 태그가 비어 있으면 P3는 P2처럼 동작한다.
+
 `결정 필요`
 - MVP 단어 수 (계획서에 숫자가 없음. 제안: 20~50개)
 - 학습자에게 보여 줄 **시범 동작을 무엇으로 줄지**. AI Hub 영상은 재배포·공개 제한이 있을 수 있어, 영상 대신 키포인트로 그린 스켈레톤 애니메이션을 쓸지 확인 필요.
-- `word_id` 타입: 이 문서는 정수(`1234`)인데 정책 테스트 문서는 문자열이다. 확정할 때 하나로 맞춘다. 공통 항목이라 2명 승인이 필요하다.
+- 단어 ID 타입: 정책 코드·테스트 문서에 맞춰 **문자열**(`"w01"`)로 고쳤다. 공통 항목이라 2명 승인을 받아야 확정된다.
 
 ### 5.3 `POST /api/v1/judge` — 수형·수위 판정
 
@@ -113,14 +123,14 @@ MediaPipe가 뽑은 좌표를 **가공하지 않은 원본 그대로** 보낸다
 
 ```json
 {
-  "word_id": 1234,
+  "word_id": "w01",
   "session_id": "b1c8f2e0-...",
   "capture": {
     "fps": 30,
     "width": 1280,
     "height": 720,
     "mirrored": false,
-    "frames": [ { "t": 0, "hands": { "l_hand": null, "r_hand": null }, "pose": {} } ]
+    "frames": [ { "t": 0, "hands": [], "body": {} } ]
   }
 }
 ```
@@ -129,11 +139,11 @@ MediaPipe가 뽑은 좌표를 **가공하지 않은 원본 그대로** 보낸다
 
 ```json
 {
-  "word_id": 1234,
+  "word_id": "w01",
   "module": "A",
   "overall": "wrong",
-  "shape":    { "verdict": "wrong",   "score": 0.42, "hint_code": "SHAPE_FINGERS_MISMATCH" },
-  "position": { "verdict": "correct", "score": 0.88, "direction": null, "offset": null },
+  "shape":    { "verdict": "wrong",   "score": 0.42, "hint_code": null },
+  "position": { "verdict": "correct", "score": 0.88, "direction": null },
   "hold_reason": null,
   "attempt_id": 987,
   "latency_ms": 640
@@ -142,17 +152,18 @@ MediaPipe가 뽑은 좌표를 **가공하지 않은 원본 그대로** 보낸다
 
 **서버는 안내 문장을 보내지 않는다.** 코드(`hint_code`)만 보내고, 화면이 문장으로 바꾼다. (결정 1)
 
+판정 모듈은 `shape`, `position`, `hold_reason`을 돌려주고, 나머지(`module`, `overall`, `attempt_id`, `latency_ms`)는 서버가 채운다. 모듈이 함께 주는 내부 값(`distance`)은 응답에 넣지 않는다.
+
 필드 정의:
 
 | 필드 | 값 | 설명 |
 | --- | --- | --- |
 | `module` | `"A"` \| `"B"` | 판정에 쓴 모듈. A는 DTW+임계값, B는 1D-CNN |
 | `verdict` | `"correct"` \| `"wrong"` \| `"hold"` | 맞음 / 틀림 / 보류 |
-| `overall` | 같은 3종 | 둘 다 correct면 correct, 하나라도 wrong이면 wrong, 그 외 hold (제안) |
-| `score` | 0~1 | 시범과 얼마나 비슷한지. **클수록 비슷함**으로 통일 (A의 DTW 거리는 변환해서 맞춤) |
-| `hint_code` | 코드 문자열 \| `null` | 수형이 틀릴 때 이유 코드. 문장은 화면이 만든다 |
+| `overall` | 같은 3종 | 둘 다 correct면 correct, 하나라도 wrong이면 wrong, 그 외 hold. 서버가 계산한다 (제안) |
+| `score` | 0~1 \| `null` | 시범과 얼마나 비슷한지. **클수록 비슷함**으로 통일 (A의 DTW 거리는 변환해서 맞춤). 보류면 `null` |
+| `hint_code` | 코드 문자열 \| `null` | 수형이 틀릴 때 이유 코드. 문장은 화면이 만든다. 기준선 A는 아직 이유를 구분하지 않아 `null`이고, 화면은 기본 문장을 보여 준다 |
 | `direction` | `"up"` `"down"` `"left"` `"right"` \| `null` | 수위가 틀릴 때, 시범 위치로 가려면 손을 움직일 방향 (결정 13) |
-| `offset` | 숫자 \| `null` | 위치 차이 크기. 어깨 너비를 1로 한 값 |
 | `hold_reason` | 아래 표 \| `null` | 보류일 때 이유 |
 | `attempt_id` | 정수 \| `null` | 회원이면 저장된 기록 ID, 게스트는 `null` |
 | `latency_ms` | 정수 | 서버 처리 시간 (목표: 촬영 종료 후 결과까지 평균 2초 이내) |
@@ -169,7 +180,7 @@ MediaPipe가 뽑은 좌표를 **가공하지 않은 원본 그대로** 보낸다
 | `UNCERTAIN` | 판정 점수가 애매한 구간 | 다시 촬영 |
 
 `결정 필요`
-- 수위 `direction`의 대각선 처리. `up_left`처럼 조합 값을 한 필드에 둘지, `vertical`·`horizontal` 두 필드로 나눌지 (지금은 상하좌우 4가지만 확정)
+- 수위 `direction`의 대각선 처리. `up_left`처럼 조합 값을 한 필드에 둘지, `vertical`·`horizontal` 두 필드로 나눌지 (지금은 상하좌우 4가지만 확정. 기준선 A는 더 많이 벗어난 쪽 하나만 보낸다)
 - 수형 `hint_code`를 어느 정도까지 세분화할지 (손가락별? 큰 분류만?). 판정 모듈이 줄 수 있는 범위에 맞춰야 한다. → 이승혜·최민기 확인
 - 수형 판정 입력에 양손이 모두 필요한 단어 처리 방식
 - 보류 기준(임계값)은 기준선 A 결과를 본 뒤 확정 (계획서와 동일)
@@ -208,7 +219,7 @@ MediaPipe가 뽑은 좌표를 **가공하지 않은 원본 그대로** 보낸다
 | `schema_version` | INTEGER | 기록 형식 버전 (게스트·회원 공통) |
 | `user_id` | INTEGER | 회원 ID (게스트는 서버에 저장하지 않음) |
 | `session_id` | TEXT | 연습 세션 |
-| `word_id` | INTEGER | 단어 |
+| `word_id` | TEXT | 단어 ID (예: `w01`) |
 | `created_at` | TEXT | 시도 시각 (UTC) |
 | `module` | TEXT | `A` / `B` |
 | `shape_verdict` | TEXT | `correct` / `wrong` / `hold` |
@@ -228,9 +239,9 @@ MediaPipe가 뽑은 좌표를 **가공하지 않은 원본 그대로** 보낸다
 
 1. 프레임레이트·길이, `mirrored` 필요 여부, 좌표 종류 (4절) → 이서현·최재혁
 2. MVP 단어 수와 시범 제공 방식 (5.2) → 전원
-3. `word_id` 타입 통일 (5.2) → 2명 승인
+3. 단어 ID를 문자열로 확정 (5.2) → 2명 승인
 4. 엔드포인트 이름 통일: `/api/v1/…` 형태 vs 프로젝트 개요 문서의 `/api/…` 형태 (3절) → 전원
-5. 수형 `hint_code` 범위, 양손 단어 처리, `score` 방향 통일 (5.3) → 이승혜·최민기
+5. 수형 `hint_code` 범위, 양손 단어 처리 (5.3) → 이승혜·최민기
 6. `direction` 대각선 처리: 한 필드 vs 두 필드 (5.3) → 이서현·최재혁
 7. 회원 추천 실행 위치 (5.4) → 이승혜·최재혁
 8. 회원 인증 범위: 이메일 회원가입까지 할지, 단순 닉네임 방식으로 갈지 → 전원
@@ -241,3 +252,4 @@ MediaPipe가 뽑은 좌표를 **가공하지 않은 원본 그대로** 보낸다
 | --- | --- |
 | 2026-12-19 | 초안 v0 작성 |
 | 2026-12-23 | v0.1: 담당자 변경(12/20) 반영, 키포인트 7점·이름 키·신뢰도, 보류 코드·우선순위, hint 문장 제거(`hint_code`만), `direction` 4방향, 게스트 추천 서버 API 삭제, 게스트 localStorage 저장 형식, `capture`에 `width`·`height` 추가, 결정된 항목을 7절에서 제외 |
+| 2026-12-23 | v0.1 보완: 전처리(#14)·기준선 A(#15)·추천 정책(#13) 코드와 대조해 맞춤. `pose`→`body`, 손은 라벨 없는 목록(`points`·`score`), 손 좌우는 서버가 정함, 단어 ID 문자열, 단어 목록에 `shape_group`·`position_zone` 추가, `offset` 삭제 |
