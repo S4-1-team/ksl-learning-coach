@@ -19,21 +19,23 @@ def make_hand(wrist_xy, scale=0.08, bend=0.0):
                 d = np.array([c * d[0] - s * d[1], s * d[0] + c * d[1]])
             p = p + d * scale * (0.5 if j == 0 else 0.3)
             pts.append(p.copy())
-    return [list(map(float, q)) for q in pts]
+    return [[float(q[0]), float(q[1]), 0.0] for q in pts]  # API 명세: 손 점은 [x, y, z]
 
 
 def make_body(center=(0.5, 0.55), shoulder=0.25, vis=0.99):
+    """API 명세 형식: 몸 점마다 [x, y, z, visibility]."""
     cx, cy = center
     h = shoulder / 2
+    z = -0.2
     # 사용자 기준 좌우: 반전 전 정면 화면에서 사용자 왼쪽 어깨는 화면 오른쪽
     return {
-        "nose": [cx, cy - 0.15, vis],
-        "l_shoulder": [cx + h, cy, vis],
-        "r_shoulder": [cx - h, cy, vis],
-        "l_elbow": [cx + h + 0.03, cy + 0.15, vis],
-        "r_elbow": [cx - h - 0.03, cy + 0.15, vis],
-        "l_wrist": [cx + h, cy + 0.05, vis],
-        "r_wrist": [cx - h, cy + 0.05, vis],
+        "nose": [cx, cy - 0.15, z, vis],
+        "l_shoulder": [cx + h, cy, z, vis],
+        "r_shoulder": [cx - h, cy, z, vis],
+        "l_elbow": [cx + h + 0.03, cy + 0.15, z, vis],
+        "r_elbow": [cx - h - 0.03, cy + 0.15, z, vis],
+        "l_wrist": [cx + h, cy + 0.05, z, vis],
+        "r_wrist": [cx - h, cy + 0.05, z, vis],
     }
 
 
@@ -47,6 +49,6 @@ def make_sign(n=30, path=None, bend=0.0, body=None, hand="r"):
         wx, wy = path(t)
         b = dict(body)
         key = "r_wrist" if hand == "r" else "l_wrist"
-        b[key] = [wx, wy, 0.99]
+        b[key] = [wx, wy, -0.2, 0.99]
         frames.append({"body": b, "hands": [{"points": make_hand((wx, wy), bend=bend), "score": 0.95}]})
     return frames
