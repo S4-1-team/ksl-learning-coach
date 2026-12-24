@@ -8,11 +8,12 @@
 - 수위: 양어깨 중점 원점, 어깨 너비로 나눈 손목 위치
 - 손이 없으면 몸 손목으로 대신하지 않음 (판정에서 HAND_NOT_VISIBLE)
 
-입력 프레임 한 개의 모양 (API 명세가 확정되면 이름만 맞추면 됨):
+입력 프레임 한 개의 모양 (docs/api-spec.md 4절):
     {
-      "body":  {"nose": [x, y, vis], "l_shoulder": [...], ...},   # 7점, 없으면 None
-      "hands": [{"points": [[x, y], ... 21개], "score": 0.97}, ...]  # 라벨 없이 0~2개
+      "body":  {"nose": [x, y, z, visibility], "l_shoulder": [...], ...},  # 7점, 못 찾으면 null
+      "hands": [{"points": [[x, y, z], ... 21개], "score": 0.97}, ...]     # 라벨 없이 0~2개
     }
+몸 점은 [x, y, visibility] 3칸(AI Hub 등)도 받는다.
 """
 import numpy as np
 
@@ -23,6 +24,7 @@ N_POINTS = 2 * N_HAND + len(BODY_KEYS)  # 49: l_hand 0~20, r_hand 21~41, 몸 42~
 
 # 잠정값 (상수 하나로 두고 문서에 "잠정"으로 적는다)
 BODY_VIS_MIN = 0.5  # 이보다 낮은 몸 점은 안 보이는 것으로 봄
+HAND_MATCH_MAX = 1.0  # 몸 손목이 한쪽만 보일 때, 손목에서 이 거리(어깨 너비 배수) 안의 손만 그쪽으로 배정
 RESAMPLE_T = 32  # 모델 B 입력 길이
 
 # 손가락 사슬: 손목 → 관절 → 끝. 각 사슬의 가운데 3관절에서 각도를 잰다 (5손가락 × 3 = 15)
@@ -42,10 +44,19 @@ def to_pixels(points, width, height):
     return p * np.array([width, height], dtype=np.float64)
 
 
+def visibility(v):
+    """몸 점의 visibility. [x, y, z, vis]면 4번째, [x, y, vis]면 3번째, [x, y]면 1."""
+    if len(v) >= 4:
+        return v[3]
+    if len(v) == 3:
+        return v[2]
+    return 1.0
+
+
 def body_point(body, key, width, height):
     """몸 점 하나를 픽셀로. 없거나 visibility가 낮으면 None."""
     v = (body or {}).get(key)
-    if v is None or (len(v) > 2 and v[2] < BODY_VIS_MIN):
+    if v is None or visibility(v) < BODY_VIS_MIN:
         return None
     return to_pixels(v, width, height)
 
@@ -54,28 +65,45 @@ def assign_hands(body, hands, width, height):
     """라벨 없는 손들을 사용자 기준 l_hand / r_hand로 배정.
 
     손목(손 0번)이 몸의 l_wrist·r_wrist 중 어디에 가까운지로 정한다.
-    손이 둘이면 두 배정 중 거리 합이 작은 쪽을 고른다 (양손이 가깝거나 교차할 때도 겹치지 않게).
-    몸 손목이 안 보이면 배정하지 않는다.
+    - 몸 손목이 둘 다 보이면: 손이 둘일 때 두 배정 중 거리 합이 작은 쪽 (양손이 가깝거나 교차해도 겹치지 않게)
+    - 한쪽만 보이면 (한 손 단어에서 쉬는 손이 화면 밖일 때 등): 그 손목에 가장 가까운 손을 그쪽으로,
+      남은 손은 반대쪽으로. 단, 가장 가까운 손도 HAND_MATCH_MAX(어깨 너비 배수)보다 멀면 반대쪽으로 본다
+    - 둘 다 안 보이면 배정하지 않는다
     """
     out = {"l_hand": None, "r_hand": None}
     lw = body_point(body, "l_wrist", width, height)
     rw = body_point(body, "r_wrist", width, height)
-    if lw is None or rw is None or not hands:
+    if not hands or (lw is None and rw is None):
         return out
     px = [(to_pixels(h["points"], width, height), h.get("score")) for h in hands[:2]]
 
     def d(hand, wrist):
         return float(np.linalg.norm(hand[0][0] - wrist))
 
-    if len(px) == 1:
-        side = "l_hand" if d(px[0], lw) <= d(px[0], rw) else "r_hand"
-        out[side] = px[0]
-    else:
-        a, b = px
-        if d(a, lw) + d(b, rw) <= d(a, rw) + d(b, lw):
-            out["l_hand"], out["r_hand"] = a, b
+    if lw is not None and rw is not None:
+        if len(px) == 1:
+            side = "l_hand" if d(px[0], lw) <= d(px[0], rw) else "r_hand"
+            out[side] = px[0]
         else:
-            out["l_hand"], out["r_hand"] = b, a
+            a, b = px
+            if d(a, lw) + d(b, rw) <= d(a, rw) + d(b, lw):
+                out["l_hand"], out["r_hand"] = a, b
+            else:
+                out["l_hand"], out["r_hand"] = b, a
+        return out
+
+    seen, other = ("l_hand", "r_hand") if lw is not None else ("r_hand", "l_hand")
+    wrist = lw if lw is not None else rw
+    order = sorted(range(len(px)), key=lambda i: d(px[i], wrist))
+    near = px[order[0]]
+    sf = shoulder_frame(body, width, height)
+    limit = HAND_MATCH_MAX * sf[1] if sf is not None else np.inf
+    if d(near, wrist) <= limit:
+        out[seen] = near
+        if len(px) == 2:
+            out[other] = px[order[1]]
+    else:
+        out[other] = near
     return out
 
 
