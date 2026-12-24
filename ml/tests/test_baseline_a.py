@@ -53,7 +53,7 @@ def test_hand_toward_user_left_says_move_right(ref):
 def test_hold_body_first(ref):
     frames = make_sign(n=30, path=REF_PATH)
     for f in frames:
-        f["body"]["l_shoulder"][2] = 0.1  # 어깨 안 보임
+        f["body"]["l_shoulder"][-1] = 0.1  # 어깨 안 보임
         f["hands"] = []  # 손도 없지만 몸이 우선
     assert judge(raw(frames), ref)["hold_reason"] == "BODY_NOT_VISIBLE"
 
