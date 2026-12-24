@@ -4,6 +4,7 @@ from judge.preprocess import (
     N_HAND,
     N_POINTS,
     assign_hands,
+    body_point,
     joint_angles,
     normalize_hand,
     preprocess_sequence,
@@ -33,9 +34,50 @@ def test_two_crossed_hands_are_not_both_assigned_to_one_side():
 
 def test_no_assignment_without_body_wrists():
     body = make_body()
-    body["l_wrist"][2] = 0.1  # 안 보임
+    body["l_wrist"][-1] = 0.1  # 둘 다 안 보임
+    body["r_wrist"][-1] = 0.1
     hands = assign_hands(body, [{"points": make_hand((0.5, 0.5))}], W, H)
     assert hands == {"l_hand": None, "r_hand": None}
+
+
+def test_visibility_is_read_from_fourth_slot():
+    # API 명세: [x, y, z, visibility]. z(-0.2)를 visibility로 읽으면 안 된다
+    body = make_body()
+    assert body_point(body, "l_shoulder", W, H) is not None
+    body["l_shoulder"][3] = 0.1
+    assert body_point(body, "l_shoulder", W, H) is None
+
+
+def test_three_slot_body_points_still_work():
+    # AI Hub 등 [x, y, visibility] 3칸도 받는다
+    assert body_point({"nose": [0.5, 0.3, 0.9]}, "nose", W, H) is not None
+    assert body_point({"nose": [0.5, 0.3, 0.1]}, "nose", W, H) is None
+
+
+def test_one_visible_wrist_still_assigns_active_hand():
+    # 한 손 단어: 쉬는 오른손이 화면 밖이라 몸의 r_wrist가 안 보임
+    body = make_body()
+    body["r_wrist"][-1] = 0.05
+    lw = body["l_wrist"][:2]
+    hands = assign_hands(body, [{"points": make_hand(lw), "score": 0.9}], W, H)
+    assert hands["l_hand"] is not None and hands["r_hand"] is None
+
+
+def test_one_visible_wrist_far_hand_goes_to_other_side():
+    body = make_body()
+    body["r_wrist"][-1] = 0.05  # 오른손목 안 보임
+    rw_guess = (body["r_shoulder"][0] - 0.05, body["r_shoulder"][1] + 0.05)  # 실제로는 오른손이 화면에 있음
+    hands = assign_hands(body, [{"points": make_hand(rw_guess)}], W, H)
+    assert hands["r_hand"] is not None and hands["l_hand"] is None
+
+
+def test_one_visible_wrist_two_hands():
+    body = make_body()
+    body["l_wrist"][-1] = 0.05
+    lw, rw = body["l_wrist"][:2], body["r_wrist"][:2]
+    hands = assign_hands(body, [{"points": make_hand(lw)}, {"points": make_hand(rw)}], W, H)
+    assert np.allclose(hands["r_hand"][0][0], to_pixels(rw, W, H))
+    assert np.allclose(hands["l_hand"][0][0], to_pixels(lw, W, H))
 
 
 def test_hand_normalization_removes_position_and_size():
