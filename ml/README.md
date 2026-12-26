@@ -6,3 +6,21 @@
 - 기준선 A: DTW 거리 + 요소별 임계값
 - 오류 합성 생성기, 소형 모델 B(1D-CNN)
 - 체크포인트는 공유 드라이브에 `모델명_날짜_데이터버전`으로 보관 (저장소에 올리지 않음)
+
+## 폴더
+
+| 경로 | 내용 | 담당 |
+| --- | --- | --- |
+| `judge/preprocess.py` | 전처리 (형식: `docs/data-format.md`) | 이승혜 |
+| `judge/baseline_a.py` | 기준선 A (DTW + 요소별 임계값) | 이승혜 |
+| `policy/recommend.py` | 추천 정책 P1~P3 (형식: `docs/test-format.md`) | 이승혜 |
+| `tests/` | 테스트. `synth.py`는 AI Hub 데이터 없이 시험하는 가짜 키포인트 | |
+
+## 실행
+
+Python 3.10 이상
+
+```bash
+pip install -r ml/requirements.txt
+python -m pytest ml/tests
+```
