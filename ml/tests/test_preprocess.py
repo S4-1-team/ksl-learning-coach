@@ -135,3 +135,16 @@ def test_resample_sequence_output_shapes():
     assert out["position"].shape == (32, 2, 2)
     assert out["mask"].shape == (32, N_POINTS)
     assert out["mask"][:, N_HAND].all() and not out["mask"][:, 0].any()
+
+
+def test_position_marked_invalid_when_shoulders_hidden():
+    import copy
+
+    frames = make_sign(n=6)
+    frames[2]["body"] = copy.deepcopy(frames[2]["body"])
+    frames[2]["body"]["l_shoulder"][-1] = 0.1
+    raw = preprocess_sequence(frames, W, H)
+    assert raw["mask_raw"][2, N_HAND] == 1  # 손은 보임
+    assert not raw["position_valid_raw"][2, 1] and raw["position_valid_raw"][1, 1]
+    out = resample_sequence(raw, t=6)
+    assert out["position_valid"][:, 1].all()  # 사이 프레임은 앞뒤로 보간
