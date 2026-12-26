@@ -149,6 +149,7 @@ def preprocess_frame(frame, width, height):
     position = np.zeros((2, 2))
     mask = np.zeros(N_POINTS, dtype=np.uint8)
     hand_score = np.full(2, np.nan)
+    position_valid = np.zeros(2, dtype=bool)  # 어깨 기준 정규화가 된 손만 True
 
     body = frame.get("body") or {}
     for j, key in enumerate(BODY_KEYS):
@@ -169,7 +170,8 @@ def preprocess_frame(frame, width, height):
         if sf is not None:
             center, sw = sf
             position[k] = (pts[0] - center) / sw  # 손 21점의 0번 손목 기준
-    return hand_shape, hand_angle, position, mask, hand_score
+            position_valid[k] = True
+    return hand_shape, hand_angle, position, mask, hand_score, position_valid
 
 
 def preprocess_sequence(frames, width, height):
@@ -182,12 +184,22 @@ def preprocess_sequence(frames, width, height):
         "position_raw": np.array([p[2] for p in parts]).reshape(n, 2, 2),
         "mask_raw": np.array([p[3] for p in parts], dtype=np.uint8).reshape(n, N_POINTS),
         "hand_score_raw": np.array([p[4] for p in parts]).reshape(n, 2),
+        # 손은 보이지만 어깨가 안 보인 프레임은 수위 값이 0이라 False (수위 계산에서 뺀다)
+        "position_valid_raw": np.array([p[5] for p in parts], dtype=bool).reshape(n, 2),
     }
 
 
 def hand_visible(mask, k):
     """프레임별로 k번 손(0 = 왼손, 1 = 오른손)이 보였는지."""
     return mask[:, k * N_HAND] == 1
+
+
+def position_valid(raw, k):
+    """프레임별로 k번 손의 수위 값이 쓸 수 있는지 (손이 보이고 어깨 기준 정규화가 됨)."""
+    vis = hand_visible(raw["mask_raw"], k)
+    if "position_valid_raw" in raw:
+        vis = vis & raw["position_valid_raw"][:, k]
+    return vis
 
 
 def resample(values, valid, t=RESAMPLE_T):
@@ -216,14 +228,19 @@ def resample_sequence(raw, t=RESAMPLE_T):
         "hand_shape": np.zeros((t, 2, N_HAND, 2)),
         "hand_angle": np.zeros((t, 2, 15)),
         "position": np.zeros((t, 2, 2)),
+        "position_valid": np.zeros((t, 2), dtype=bool),
         "mask": np.zeros((t, N_POINTS), dtype=np.uint8),
     }
     for k in range(2):
         vis = hand_visible(raw["mask_raw"], k)
-        for name in ("hand_shape", "hand_angle", "position"):
+        for name in ("hand_shape", "hand_angle"):
             res, ok = resample(raw[f"{name}_raw"][:, k], vis, t)
             out[name][:, k] = res * ok.reshape((t,) + (1,) * (res.ndim - 1))
         out["mask"][:, k * N_HAND:(k + 1) * N_HAND] = ok[:, None].astype(np.uint8)
+        # 수위는 어깨 기준 정규화가 된 프레임만으로 보간한다
+        res, pok = resample(raw["position_raw"][:, k], position_valid(raw, k), t)
+        out["position"][:, k] = res * pok[:, None]
+        out["position_valid"][:, k] = pok
     n = len(raw["mask_raw"])
     if n:
         nearest = np.rint(np.linspace(0, n - 1, t)).astype(int)
