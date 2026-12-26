@@ -1,0 +1,5 @@
+[
+  { "id": "w01", "gloss": "안녕하세요", "order": 1, "shape_group": "A", "position_zone": "face" },
+  { "id": "w02", "gloss": "감사합니다", "order": 2, "shape_group": "", "position_zone": "" },
+  { "id": "w03", "gloss": "학교", "order": 3, "shape_group": "", "position_zone": "" }
+]
