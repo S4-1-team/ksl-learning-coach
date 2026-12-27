@@ -14,6 +14,7 @@
 | `judge/preprocess.py` | 전처리 (형식: `docs/data-format.md`) | 이승혜 |
 | `judge/baseline_a.py` | 기준선 A (DTW + 요소별 임계값) | 이승혜 |
 | `policy/recommend.py` | 추천 정책 P1~P3 (형식: `docs/test-format.md`) | 이승혜 |
+| `policy/simulate.py` | 정책 시뮬레이터 (가상 학습자로 P1~P3 비교) | 이승혜 |
 | `tests/` | 테스트. `synth.py`는 AI Hub 데이터 없이 시험하는 가짜 키포인트 | |
 
 ## 실행
@@ -23,4 +24,11 @@ Python 3.10 이상
 ```bash
 pip install -r ml/requirements.txt
 python -m pytest ml/tests
+```
+
+정책 시뮬레이터 (단어 목록이 없으면 가짜 단어 50개로 돈다):
+
+```bash
+python ml/policy/simulate.py --learners 200 --budget 500
+python ml/policy/simulate.py --words server/app/words.json --json result.json
 ```
