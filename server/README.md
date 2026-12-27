@@ -10,7 +10,8 @@ FastAPI 판정·기록 서버입니다.
 
 | 경로 | 내용 |
 | --- | --- |
-| `app/main.py` | 서버 시작점, `GET /health` |
+| `app/main.py` | 서버 시작점, `GET /health`, `GET /api/v1/words` |
+| `app/words.json` | 단어 목록 (지금은 예시 3개) |
 | `tests/` | 테스트 |
 | `requirements.txt` | 라이브러리 목록 |
 
@@ -33,6 +34,11 @@ py -3.12 -m venv .venv
 .venv\Scripts\Activate.ps1
 python -m pip install -r server/requirements.txt
 ```
+
+윈도우에서 막히면:
+
+- `py -3.12`가 안 되면 Python 3.12를 설치합니다. `winget install Python.Python.3.12`
+- `Activate.ps1`이 막히면 같은 창에서 먼저 실행합니다. (그 창에만 적용) `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass`
 
 ## 실행
 
