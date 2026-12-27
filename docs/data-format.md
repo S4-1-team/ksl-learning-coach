@@ -47,9 +47,15 @@ AI Hub 데이터와 웹앱에서 오는 키포인트 모두 **같은 전처리 �
 | `hand_shape` | (32, 2, 21, 2) | float32 | 손별 수형 정규화 좌표 (0 = 왼손, 1 = 오른손) |
 | `hand_angle` | (32, 2, 15) | float32 | 손별 손가락 관절 각도 15개 |
 | `position` | (32, 2, 2) | float32 | 손별 손목 위치 (어깨 기준 정규화) |
+| `position_valid` | (32, 2) | bool | 손별 수위 값을 쓸 수 있는지 (손과 양 어깨가 함께 보임) |
 | `mask` | (32, 49) | uint8 | 보이면 1, 안 보이면 0 |
 | `*_raw` | (N, …) | float32 | 위 세 값의 재표본화 전 버전 (DTW용) |
+| `position_valid_raw` | (N, 2) | bool | 재표본화 전 `position_valid` |
+| `hand_score_raw` | (N, 2) | float32 | 손별 MediaPipe 손 점수 (손이 없으면 NaN) |
 | `mask_raw` | (N, 49) | uint8 | 재표본화 전 마스크 |
+
+- 손은 보이는데 어깨가 안 보인 프레임은 `mask`는 1, `position_valid`는 False, `position`은 0입니다. 수위 판정과 재표본화는 `position_valid`가 True인 프레임만 씁니다.
+- `ml/judge/preprocess.py`는 메모리에서 float64로 계산하고, 파일로 저장할 때 float32로 바꿉니다.
 
 목록 파일: `data/processed/index.csv`
 
