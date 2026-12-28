@@ -24,7 +24,8 @@
   모델이 합성 손 모양 자체를 외운다.
 - 모델 B는 재표본화한 입력을 보므로, 재표본화 뒤에도 손가락 끝이 충분히 움직였는지 확인한다.
 - 공통 손가락 떨림과 회전까지 넣은 최종 결과로 접힘/펴짐과 손끝 이동을 재표본화 전·후 모두 다시
-  검사한다. 미달이면 변형과 흔들림을 통째로 다시 뽑고, MAX_SHAPE_DRAWS번 안에 못 맞추면 ValueError.
+  검사한다. 미달이거나 변형할 후보가 없으면 변형과 흔들림을 통째로 다시 뽑고, MAX_SHAPE_DRAWS번 안에
+  못 맞추면 ValueError.
 
 입력 조건: active_hands()의 모든 손이 유효한 수위 프레임(어깨와 손이 함께 보임) MIN_FRAMES 이상,
 그 비율이 기준선 A의 VISIBLE_RATIO_MIN 이상, 재표본화 뒤 position_valid MIN_RESAMPLED_POSITION 이상이어야
@@ -68,7 +69,7 @@ POSITION_SHIFT = (0.4, 0.8)  # 수위 오류 이동 크기 (어깨 너비 배수
 JITTER_ROT_DEG = 5.0  # 공통 흔들림: 손마다 시퀀스 전체 회전 ±이 값(도)
 JITTER_SHIFT_MAX = 0.1  # 공통 흔들림: 시퀀스 전체 이동 크기 상한 (어깨 너비 배수, 두 손에 같게)
 MAX_DRAWS = 1000  # 최종 이동량을 범위 안에 맞추기 위한 다시 뽑기 상한
-MAX_SHAPE_DRAWS = 20  # 수형 오류: 최종 결과가 기준에 미달할 때 다시 뽑기 상한
+MAX_SHAPE_DRAWS = 20  # 수형 오류: 후보가 없거나 최종 결과가 기준에 미달할 때 시도 횟수 상한
 
 KINDS = ("normal", "shape", "position", "both")
 SHAPE_OPS = ("fold", "extend")
@@ -474,8 +475,9 @@ def generate(raw, rng, kind=None, *, hand=None, finger=None, shape_op=None, dire
     kind: "normal" / "shape" / "position" / "both". None이면 무작위.
     hand(0/1 또는 "l"/"r"), finger(1 = 검지 ~ 4 = 소지), shape_op("fold"/"extend"),
     direction(고쳐야 할 방향 "up"/"down"/"left"/"right"): 정하면 그 값으로 고정, None이면 무작위.
-    hand=None이면 대상 손을 무작위 순서로 시도하고, 모든 손이 안 될 때만 ValueError.
-    수형 오류는 최종 결과가 기준에 미달하면 다시 뽑고, MAX_SHAPE_DRAWS번 모두 미달이면 ValueError.
+    hand=None이면 대상 손을 무작위 순서로 시도한다.
+    수형 오류는 모든 손에 후보가 없거나 최종 결과가 기준에 미달하면 다시 뽑고,
+    MAX_SHAPE_DRAWS번 안에 못 맞추면 ValueError.
 
     반환: (새 raw, meta)
     meta = {kind, shape_label, position_label, hand, finger, shape_op, direction, offset}
@@ -524,7 +526,7 @@ def generate(raw, rng, kind=None, *, hand=None, finger=None, shape_op=None, dire
                 target = k
                 break
             if target is None:
-                raise ValueError("어느 손에도 조건을 맞추는 손가락 변형이 없음")
+                continue  # 이번에 뽑은 수치로는 후보가 없음: 다시 뽑는다
             meta["hand"] = HAND_NAMES[target]
 
         # 공통 흔들림: 손가락 떨림과 수형 회전은 손마다
@@ -537,7 +539,7 @@ def generate(raw, rng, kind=None, *, hand=None, finger=None, shape_op=None, dire
                                               rot_deg[target]):
             break
     else:
-        raise ValueError("공통 흔들림을 넣은 뒤 수형 오류 기준을 맞추는 표본을 뽑지 못함")
+        raise ValueError(f"수형 오류 기준을 맞추는 표본을 {MAX_SHAPE_DRAWS}번 안에 뽑지 못함")
 
     # 수위 이동은 한 번 뽑아 두 손에 같게 (두 손의 상대 위치 유지)
     jitter = _random_small_shift(rng)

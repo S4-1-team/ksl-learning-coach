@@ -687,10 +687,12 @@ def test_fold_done_ratio_required():
 
 
 @pytest.mark.usefixtures("no_finger_noise")
-def test_min_raw_tip_shift_required():
+def test_min_raw_tip_shift_required(monkeypatch):
     # 검지가 0~19 프레임은 OPEN_MIN 바로 위(BARELY, 접어도 손끝이 조금 움직임), 20~38은 안 보이고,
     # 39 프레임만 쫙 편 동작. 재표본화하면 39 프레임의 큰 이동이 뒤쪽 절반에 퍼지지만,
     # 재표본화 전 보이는 프레임 평균은 MIN_TIP_SHIFT 근처라 시드에 따라 모자란다.
+    # 다시 뽑으면 대부분 성공하므로, 한 번만 시도하게 해서 미달인 시도가 걸러지는지 본다.
+    monkeypatch.setattr(gen_module, "MAX_SHAPE_DRAWS", 1)
     n = 40
     right = np.array([hand_points({1: BARELY if i < 20 else OPEN, 2: FIST, 3: FIST, 4: FIST}) for i in range(n)])
     src = raw(frames_from_points(right, right_hidden=set(range(20, 39))))
@@ -857,6 +859,14 @@ def test_final_tip_shift_checked_after_noise_and_rotation():
         made += 1
         assert_final_shape_ok(src, out, 1, 1, "fold")
     assert made > 0  # 모두 거절되어 검사 없이 통과하는 일을 막는다
+
+
+def test_redraws_when_an_attempt_has_no_candidate():
+    # seed 10: 첫 시도는 최종 검사에서, 다음 시도는 후보 검사에서 떨어진다. 그래도 계속 뽑아 표본을 만들어야 한다
+    src = human_raw({1: BARELY, 2: FIST, 3: FIST, 4: FIST}, n=12)
+    out, meta = generate(src, np.random.default_rng(10), kind="shape", finger=1, shape_op="fold")
+    assert (meta["hand"], meta["finger"], meta["shape_op"]) == ("r", 1, "fold")
+    assert_final_shape_ok(src, out, 1, 1, "fold")
 
 
 @pytest.mark.parametrize("name", ["open", "fist_curl"])
