@@ -178,6 +178,27 @@ def test_nan_and_infinity(place, value):
     assert_error(response, 400, "INVALID_FRAMES")
 
 
+def request_with_coordinate(place, value):
+    """첫 프레임의 몸 또는 손 좌표 하나만 value로 바꾼 요청."""
+    body = make_request()
+    frame = body["capture"]["frames"][0]
+    point = frame["body"]["nose"] if place == "body" else frame["hands"][0]["points"][0]
+    point[0] = value
+    return body
+
+
+@pytest.mark.parametrize("value", [1e200, -1e200, 10.1, -10.1])
+@pytest.mark.parametrize("place", ["body", "hand"])
+def test_too_large_coordinate(place, value):
+    assert_error(post(request_with_coordinate(place, value)), 400, "INVALID_FRAMES")
+
+
+@pytest.mark.parametrize("value", [1.5, -0.5, 10, -10])
+@pytest.mark.parametrize("place", ["body", "hand"])
+def test_coordinate_slightly_outside_screen_is_allowed(place, value):
+    judge_ok(request_with_coordinate(place, value))
+
+
 def test_missing_session_id():
     body = make_request()
     del body["session_id"]

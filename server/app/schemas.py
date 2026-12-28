@@ -10,8 +10,11 @@ from pydantic import BaseModel, Field
 # strict: "0.5" 같은 문자열이나 true를 숫자로 바꿔 주지 않는다 / allow_inf_nan: NaN과 무한대를 막는다
 Number = Annotated[float, Field(strict=True, allow_inf_nan=False)]
 
-HandPoint = Annotated[list[Number], Field(min_length=3, max_length=3)]  # [x, y, z]
-BodyPoint = Annotated[list[Number], Field(min_length=4, max_length=4)]  # [x, y, z, visibility]
+# 좌표는 보통 0~1이지만 화면 밖으로 조금 나갈 수 있어 넉넉히 받고, 말이 안 되게 큰 값만 막는다
+Coordinate = Annotated[Number, Field(ge=-10, le=10)]
+
+HandPoint = Annotated[list[Coordinate], Field(min_length=3, max_length=3)]  # [x, y, z]
+BodyPoint = Annotated[list[Coordinate], Field(min_length=4, max_length=4)]  # [x, y, z, visibility]
 
 
 class Hand(BaseModel):
