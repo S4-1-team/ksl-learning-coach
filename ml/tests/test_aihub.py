@@ -169,3 +169,26 @@ def test_cli(zips, tmp_path, capsys):
     assert load_word_map(m) == {"w01": "WORD0001"}
     main(["--keypoints", str(zips[0]), "--labels", str(zips[1]), "--map", str(m), "--out", str(tmp_path / "o")])
     assert "영상 2개" in capsys.readouterr().out
+
+
+def test_signer_without_label_span_is_skipped(zips, tmp_path):
+    label = tmp_path / "no_span.zip"
+    with zipfile.ZipFile(label, "w") as m:
+        for signer, segs in (("01", [{"start": 0.5, "end": 1.49}]), ("02", [])):
+            m.writestr(f"NIA_SL_WORD0001_REAL{signer}_F_morpheme.json", json.dumps({"data": segs}))
+    out = tmp_path / "processed"
+    done, missing = convert([zips[0]], label, {"w01": "WORD0001"}, out)
+    assert done == 1 and missing == ["w01/s02"]
+    assert not (out / "w01" / "s02_1.npz").exists()
+
+
+def test_extra_index_columns_survive(zips, tmp_path):
+    out = tmp_path / "processed"
+    convert([zips[0]], zips[1], {"w01": "WORD0001", "w02": "WORD0002"}, out)
+    lines = (out / "index.csv").read_text(encoding="utf-8").splitlines()
+    (out / "index.csv").write_text("\n".join([lines[0] + ",memo"] + [r + ",확인함" for r in lines[1:]]) + "\n", encoding="utf-8")
+    convert([zips[0]], zips[1], {"w01": "WORD0001"}, out)
+    with open(out / "index.csv", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == 4 and all(r["memo"] == "확인함" for r in rows)
+    assert not (out / "index.tmp").exists()
