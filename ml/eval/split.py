@@ -71,7 +71,7 @@ def main(argv=None):
         parser.add_argument(f"--{split}", type=_signers, required=True)
     args = parser.parse_args(argv)
 
-    with args.index.open(encoding="utf-8", newline="") as f:
+    with args.index.open(encoding="utf-8-sig", newline="") as f:
         reader = csv.DictReader(f, strict=True)
         columns = reader.fieldnames or []
         if not {"word_id", "signer_id", "split"}.issubset(columns) or len(set(columns)) != len(columns):

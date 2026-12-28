@@ -1,3 +1,4 @@
+import codecs
 import csv
 import io
 import json
@@ -143,6 +144,21 @@ class TestIndex(unittest.TestCase):
         self.assertEqual(self.read_index(), expected)
         self.assertIn("w01", output.getvalue())
         self.assertNotIn("w02", output.getvalue())
+
+    def test_index_with_bom(self):
+        # 엑셀에서 "CSV UTF-8"로 저장하면 BOM이 붙어 첫 열 이름이 "\ufeffword_id"로 읽힌다
+        self.index.write_text(
+            "word_id,signer_id,take,n_frames,split\n"
+            "w01,s01,1,30,\nw01,s02,1,30,\nw01,s03,1,30,\nw01,s04,1,30,\n", encoding="utf-8-sig"
+        )
+        self.assertTrue(self.index.read_bytes().startswith(codecs.BOM_UTF8))
+        main(self.args)
+        # 결과는 BOM 없이 저장된다 (judge/aihub.py의 convert가 index.csv를 utf-8로 읽음)
+        self.assertFalse(self.index.read_bytes().startswith(codecs.BOM_UTF8))
+        rows = self.read_index()
+        self.assertEqual(rows[0], ["word_id", "signer_id", "take", "n_frames", "split"])
+        self.assertEqual([(row[1], row[-1]) for row in rows[1:]],
+                         [("s01", "train"), ("s02", "train"), ("s03", "val"), ("s04", "test")])
 
     def test_partial_write_keeps_original(self):
         self.write_index()
