@@ -104,3 +104,18 @@ def test_cli_prints_table(capsys, tmp_path):
     printed = capsys.readouterr().out
     assert "| P3 |" in printed
     assert set(json.loads(out_json.read_text(encoding="utf-8"))) == {"P1", "P2", "P3"}
+
+
+@pytest.mark.parametrize("policy", ["P1", "P2", "P3"])
+def test_finishes_when_all_mastered_even_if_last_answer_is_wrong(policy, monkeypatch):
+    # 맞음 4번 뒤 틀림이면 5회 중 4회라 습득. P2·P3가 그 단어를 다시 권해도 여기서 끝나야 한다
+    verdicts = iter(["correct"] * 4 + ["wrong"] + ["correct"] * 10)
+    monkeypatch.setattr("policy.simulate.judge", lambda *a: dict.fromkeys(("shape", "position"), next(verdicts)))
+    r = run_learner(policy, default_words(1), seed=0, budget=5)
+    assert r["attempts"] == 5 and r["attempts_to_all"] == 5
+    assert r["unmastered_ratio"] == 0.0
+
+
+def test_empty_word_list_is_an_error():
+    with pytest.raises(ValueError):
+        compare([], learners=1, budget=10)
