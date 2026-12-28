@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from judge.preprocess import (
     N_HAND,
@@ -148,3 +149,32 @@ def test_position_marked_invalid_when_shoulders_hidden():
     assert not raw["position_valid_raw"][2, 1] and raw["position_valid_raw"][1, 1]
     out = resample_sequence(raw, t=6)
     assert out["position_valid"][:, 1].all()  # 사이 프레임은 앞뒤로 보간
+
+
+def test_hand_size_survives_tilt():
+    # 손이 카메라 쪽으로 기울면 손목~손가락 방향만 짧아진다. 그래도 좌표가 튀지 않아야 한다
+    hand = np.zeros((N_HAND, 2))
+    hand[[5, 9, 13, 17]] = [[-38, 93], [0, 100], [28, 93], [50, 80]]
+    hand[[8, 12, 16, 20]] = [[-60, 180], [0, 200], [40, 180], [80, 150]]
+    tilted = hand * [1.0, 0.1]
+    assert np.abs(normalize_hand(hand)).max() < 2.5
+    assert np.abs(normalize_hand(tilted)).max() < 2.5
+
+
+@pytest.mark.parametrize("break_hand", [
+    lambda pts: pts[8].__setitem__(0, float("nan")),
+    lambda pts: [p.__setitem__(slice(None), pts[0]) for p in pts],
+], ids=["NaN", "한 점"])
+def test_broken_hand_counts_as_not_found(break_hand):
+    frames = make_sign(n=3)
+    break_hand(frames[1]["hands"][0]["points"])
+    raw = preprocess_sequence(frames, W, H)
+    assert raw["mask_raw"][:, N_HAND].tolist() == [1, 0, 1]
+    assert np.isfinite(raw["hand_shape_raw"]).all()
+
+
+def test_nan_body_point_counts_as_not_visible():
+    frames = make_sign(n=2)
+    frames[1]["body"]["l_shoulder"] = [float("nan"), 0.5, 0.0, 0.9]
+    raw = preprocess_sequence(frames, W, H)
+    assert raw["position_valid_raw"][:, 1].tolist() == [True, False]
