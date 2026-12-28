@@ -14,6 +14,7 @@
 | `judge/preprocess.py` | 전처리 (형식: `docs/data-format.md`) | 이승혜 |
 | `judge/baseline_a.py` | 기준선 A (DTW + 요소별 임계값) | 이승혜 |
 | `policy/recommend.py` | 추천 정책 P1~P3 (형식: `docs/test-format.md`) | 이승혜 |
+| `synthesis/generate.py` | 오류 합성 생성기 (수형·수위 오류 표본) | 최민기 |
 | `tests/` | 테스트. `synth.py`는 AI Hub 데이터 없이 시험하는 가짜 키포인트 | |
 
 ## 실행
