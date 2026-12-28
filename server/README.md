@@ -11,7 +11,7 @@ FastAPI 판정·기록 서버입니다.
 | 경로 | 내용 |
 | --- | --- |
 | `app/main.py` | 서버 시작점, `GET /health`, `GET /api/v1/words` |
-| `app/words.json` | 단어 목록 (지금은 예시 3개) |
+| `app/words.json` | 단어 목록 (50개) |
 | `tests/` | 테스트 |
 | `requirements.txt` | 라이브러리 목록 |
 
