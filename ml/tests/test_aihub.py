@@ -151,6 +151,18 @@ def test_convert_again_keeps_rows_and_split(zips, tmp_path):
     assert len(rows) == 4 and rows[0]["split"] == "train"
 
 
+def test_convert_again_reads_index_with_bom(zips, tmp_path):
+    # 엑셀에서 "CSV UTF-8"로 저장한 index.csv: BOM이 있어도 기존 행과 split이 남아야 한다
+    out = tmp_path / "processed"
+    convert([zips[0]], zips[1], {"w01": "WORD0001"}, out)
+    text = (out / "index.csv").read_text(encoding="utf-8").replace("w01,s01,1,30,", "w01,s01,1,30,train")
+    (out / "index.csv").write_text(text, encoding="utf-8-sig")
+    convert([zips[0]], zips[1], {"w01": "WORD0001", "w02": "WORD0002"}, out)
+    with open(out / "index.csv", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == 4 and rows[0]["word_id"] == "w01" and rows[0]["split"] == "train"
+
+
 def test_cli(zips, tmp_path, capsys):
     m = tmp_path / "word_map.csv"
     m.write_text("word_id,aihub_id\nw01,word0001\n", encoding="utf-8-sig")

@@ -151,7 +151,7 @@ def convert(keypoint_zips, label_zip, word_map, out_dir):
     cols = ["word_id", "signer_id", "take", "n_frames", "split"]
     rows = {}
     if index.exists():  # 촬영자 zip을 하나씩 받아 차례로 돌려도 앞 결과가 남는다
-        with open(index, newline="", encoding="utf-8") as f:
+        with open(index, newline="", encoding="utf-8-sig") as f:
             rows = {(r["word_id"], r["signer_id"], r["take"]): r for r in csv.DictReader(f)}
     done, missing = 0, set(word_map)
     for path in keypoint_zips:
