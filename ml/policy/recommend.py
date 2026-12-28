@@ -53,7 +53,8 @@ def _p1(words, summary):
 
 def _p2(words, summary):
     last = summary["last_word_id"]
-    r = summary["results"].get(last) if last else None
+    # 단어 목록이 바뀌어 지금은 없는 단어면 다시 권하지 않는다
+    r = summary["results"].get(last) if any(w["id"] == last for w in words) else None
     last_wrong = bool(r) and any(r[el] and r[el][-1] == "wrong" for el in ELEMENTS)
     if not last_wrong:
         return _p1(words, summary)
@@ -61,7 +62,8 @@ def _p2(words, summary):
 
 
 def _p3(words, summary):
-    all_results = list(summary["results"].values())
+    # 지금 단어 목록에 있는 단어의 기록만 본다
+    all_results = [summary["results"][w["id"]] for w in words if w["id"] in summary["results"]]
     if not all_results:
         return _p1(words, summary)
 
@@ -77,10 +79,11 @@ def _p3(words, summary):
     key = TAG_KEY[el]
     by_tag = {}
     for w in words:
-        r = summary["results"].get(w["id"])
-        if not w.get(key) or not r:
+        if not w.get(key):
             continue
-        by_tag.setdefault(w[key], []).extend(r[el])
+        # 기록이 없는 단어도 태그 순서에는 넣는다 (동점이면 words 앞쪽 태그)
+        r = summary["results"].get(w["id"])
+        by_tag.setdefault(w[key], []).extend(r[el] if r else [])
     best_tag, best_rate = None, 0
     for tag, lst in by_tag.items():
         if _wrong_rate(lst) > best_rate:
