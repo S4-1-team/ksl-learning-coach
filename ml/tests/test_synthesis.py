@@ -29,7 +29,17 @@ from synthesis.generate import (
     smooth_curve,
 )
 
+import synthesis.generate as gen_module  # noqa: E402 FINGER_NOISE_MAX를 바꿔 넣기 위함
+
 SEEDS = range(20)
+
+
+@pytest.fixture
+def no_finger_noise(monkeypatch):
+    """정확한 기하 비교용: 공통 손가락 떨림을 끈다 (난수 소비는 그대로라 같은 시드면 나머지는 같음)."""
+    monkeypatch.setattr(gen_module, "FINGER_NOISE_MAX", 0.0)
+
+
 NO_SHAPE_JUDGE = {"shape": 1e6}  # 수위만 볼 때: 수형 거리가 임계값 근처라 UNCERTAIN이 나는 것을 막는다
 
 
@@ -264,6 +274,7 @@ def test_original_unchanged_and_same_layout(sample, kind):
     assert meta["kind"] == kind
 
 
+@pytest.mark.usefixtures("no_finger_noise")
 @pytest.mark.parametrize("kind", ["shape", "both"])
 def test_float32_input_is_finite_and_really_changed(kind):
     src64 = human_raw(HUMAN_HANDS["open"])
@@ -450,6 +461,7 @@ def test_two_hand_relative_position_kept(kind):
 # ---------------------------------------------------------------- 수형 오류: 기하
 
 
+@pytest.mark.usefixtures("no_finger_noise")
 @pytest.mark.parametrize("sample", SAMPLES)
 def test_shape_error_changes_one_finger_only(sample):
     src = SAMPLES[sample]()
@@ -504,6 +516,7 @@ def test_smooth_curve_is_piecewise_linear_through_four_points():
     assert np.ptp(c) > 0
 
 
+@pytest.mark.usefixtures("no_finger_noise")
 def test_fold_geometry_in_jitter_range():
     """접기 표본: 마디마다 cos(표본 각도 ± 10도 + 느린 변화 ± 3도) 배."""
     src = human_raw(HUMAN_HANDS["open"], n=20)
@@ -520,6 +533,7 @@ def test_fold_geometry_in_jitter_range():
             assert np.ptp(c) > 0  # 느린 변화
 
 
+@pytest.mark.usefixtures("no_finger_noise")
 def test_fold_angles_are_random_per_sample():
     """표본별 각도가 ±10도로 퍼져야 한다. 느린 변화(±3도)만으로는 평균이 6도 넘게 퍼질 수 없다."""
     src = human_raw(HUMAN_HANDS["open"], n=20)
@@ -537,6 +551,7 @@ def test_fold_angles_are_random_per_sample():
     assert (np.ptp(np.array(means), axis=0) > 2 * SLOW_ANGLE_DEG + 4).all()
 
 
+@pytest.mark.usefixtures("no_finger_noise")
 def test_extend_geometry_in_jitter_range():
     """펴기 표본: 마디 길이 (±10%)·(1 ± 0.04), 휨 = 같은 쪽 0~8도 + 느린 변화 ±3도."""
     src = human_raw(HUMAN_HANDS["fist_formula"], n=20)
@@ -565,6 +580,7 @@ def test_extend_geometry_in_jitter_range():
     assert sides == {-1.0, 1.0}
 
 
+@pytest.mark.usefixtures("no_finger_noise")
 def test_extend_angles_not_always_straight():
     src = human_raw(HUMAN_HANDS["fist_curl"])
     all_straight = 0
@@ -580,6 +596,7 @@ def test_extend_angles_not_always_straight():
 # ---------------------------------------------------------------- 수형 오류: 후보와 완료 조건
 
 
+@pytest.mark.usefixtures("no_finger_noise")
 @pytest.mark.parametrize("name", HUMAN_HANDS)
 def test_fold_only_open_extend_only_closed(name):
     states = HUMAN_HANDS[name]
@@ -617,6 +634,7 @@ def test_human_hand_openness_matches_states():
     assert (openness_of(human_raw(all_fingers(BARELY)), 1) < 1.6).all()
 
 
+@pytest.mark.usefixtures("no_finger_noise")
 def test_half_open_half_folded_motion_never_reopens():
     # 검지: 앞 6 프레임은 펴고 뒤 6 프레임은 (이 생성기의 공식으로) 접은 동작
     n = 12
@@ -656,6 +674,7 @@ def test_fold_done_ratio_required():
             generate(src, np.random.default_rng(seed), "shape", finger=1, shape_op="fold")
 
 
+@pytest.mark.usefixtures("no_finger_noise")
 def test_min_raw_tip_shift_required():
     # 검지가 0~19 프레임은 OPEN_MIN 바로 위(BARELY, 접어도 손끝이 조금 움직임), 20~38은 안 보이고,
     # 39 프레임만 쫙 편 동작. 재표본화하면 39 프레임의 큰 이동이 뒤쪽 절반에 퍼지지만,
@@ -674,6 +693,7 @@ def test_min_raw_tip_shift_required():
     assert rejected > 0
 
 
+@pytest.mark.usefixtures("no_finger_noise")
 def test_every_third_frame_folded_94_frames():
     # 코덱스가 찾은 입력: 94 프레임 중 3 프레임마다 검지가 접힘. 재표본화 32 프레임이 정확히 그 접힌 프레임만 고른다.
     n = 94
@@ -686,12 +706,89 @@ def test_every_third_frame_folded_94_frames():
         assert resampled_tip_shift(src, out, 1, meta["finger"]) >= MIN_TIP_SHIFT
 
 
+@pytest.mark.usefixtures("no_finger_noise")
 def test_every_third_frame_folded_94_frames_any_finger():
     n = 94
     src = raw(human_sign(lambda i: {1: FIST if i % 3 == 0 else OPEN, 2: FIST, 3: FIST, 4: FIST}, n=n))
     for seed in range(10):
         out, meta = generate(src, np.random.default_rng(seed), "shape")
         assert resampled_tip_shift(src, out, 1, meta["finger"]) >= MIN_TIP_SHIFT
+
+
+@pytest.mark.usefixtures("no_finger_noise")
+@pytest.mark.parametrize("op", ["fold", "extend"])
+def test_original_jitter_is_kept_on_changed_finger(op):
+    # 검지 관절 3개에 5 프레임마다 작은 튐을 넣는다. 중앙값 필터가 튐을 base에서 지우므로
+    # 변형한 손가락에는 같은 튐이 그대로(공통 회전만 더해져) 다시 더해져야 한다.
+    n = 30
+    state = OPEN if op == "fold" else FIST
+    pts = np.repeat(hand_points({1: state, 2: FIST, 3: FIST, 4: FIST})[None], n, axis=0)
+    spike_frames = np.arange(2, n, 5)
+    spike = np.random.default_rng(0).uniform(-0.05, 0.05, (len(spike_frames), 3, 2))
+    spiky = pts.copy()
+    spiky[spike_frames[:, None], list(FINGER_CHAINS[1][2:])] += spike
+    clean_src, spiky_src = raw(frames_from_points(pts)), raw(frames_from_points(spiky))
+    for seed in range(5):
+        clean, _ = generate(clean_src, np.random.default_rng(seed), "shape", finger=1, shape_op=op)
+        out, _ = generate(spiky_src, np.random.default_rng(seed), "shape", finger=1, shape_op=op)
+        rot = best_rotation(clean_src["hand_shape_raw"][0, 1], clean["hand_shape_raw"][0, 1], [0, 5, 9, 13, 17])
+        diff = (out["hand_shape_raw"][:, 1] - clean["hand_shape_raw"][:, 1]) @ rot  # 공통 회전을 되돌림
+        expected = np.zeros_like(diff)
+        # 전처리가 픽셀을 거쳐 손 크기로 나누므로 튐도 같은 비율로 바뀐다 (손 크기 = 1이라 그대로)
+        expected[spike_frames[:, None], list(FINGER_CHAINS[1][2:])] = (
+            spiky_src["hand_shape_raw"][spike_frames][:, 1, list(FINGER_CHAINS[1][2:])]
+            - clean_src["hand_shape_raw"][spike_frames][:, 1, list(FINGER_CHAINS[1][2:])])
+        assert np.allclose(diff, expected, atol=1e-9)
+
+
+@pytest.mark.usefixtures("no_finger_noise")
+def test_median_does_not_mix_across_hidden_gap():
+    # 검지가 천천히 조금씩 굽는 편 손 (0~9 프레임), 10~12 프레임은 가려짐, 13 프레임부터 다시 보임.
+    # 가려진 구간 바로 뒤 13·14 프레임만 다른 두 입력에서, 앞 구간(0~9)의 결과는 같아야 한다.
+    n = 30
+
+    def seq(after_gap_tau=None):
+        def states(i):
+            tau = after_gap_tau if (after_gap_tau is not None and i in (13, 14)) else i / (n - 1)
+            return {1: (10.0 * tau, 15.0 * tau, 15.0 * tau), 2: FIST, 3: FIST, 4: FIST}
+        return raw(human_sign(states, n=n, right_hidden=set(range(10, 13))))
+
+    a, b = seq(), seq(0.0)  # a: 13·14 프레임도 흐름대로, b: 13·14 프레임만 처음 모양 (앞 구간 값들의 반대쪽)
+    assert not np.allclose(a["hand_shape_raw"][13:15], b["hand_shape_raw"][13:15])
+    assert np.array_equal(a["hand_shape_raw"][:10], b["hand_shape_raw"][:10])
+    for seed in range(10):
+        oa, ma = generate(a, np.random.default_rng(seed), "shape", finger=1, shape_op="fold")
+        ob, mb = generate(b, np.random.default_rng(seed), "shape", finger=1, shape_op="fold")
+        assert np.allclose(oa["hand_shape_raw"][:10], ob["hand_shape_raw"][:10])
+
+
+def rotated_hold_sign(hidden=()):
+    """손 모양은 그대로(검지 말림, 나머지 주먹), 8~21 프레임만 손 전체를 12도 돌린 32 프레임 동작."""
+    pts = np.repeat(hand_points({1: CURL, 2: FIST, 3: FIST, 4: FIST})[None], 32, axis=0)
+    c, s = np.cos(np.radians(12.0)), np.sin(np.radians(12.0))
+    pts[8:22] = pts[8:22] @ np.array([[c, -s], [s, c]]).T
+    return raw(frames_from_points(pts, right_hidden=hidden))
+
+
+def index_direction_range(r):
+    """보이는 프레임에서 손바닥(손목 → 중지 첫 관절) 대비 검지(첫 관절 → 끝) 방향의 변화 범위 (도)."""
+    p = r["hand_shape_raw"][visible(r, 1), 1]
+    chain = FINGER_CHAINS[1]
+    d, palm = p[:, chain[4]] - p[:, chain[1]], p[:, 9] - p[:, 0]
+    a = np.degrees(np.arctan2(d[:, 1], d[:, 0]) - np.arctan2(palm[:, 1], palm[:, 0]))
+    a = (a + 180) % 360 - 180
+    return a.max() - a.min()
+
+
+@pytest.mark.usefixtures("no_finger_noise")
+def test_hidden_rotation_does_not_bend_extended_finger():
+    # 10~21 프레임을 가리면 돌린 프레임은 8·9만 남는다. 펴기 뒤 손바닥 대비 검지 방향이
+    # 가림이 없을 때보다 2도 넘게 더 흔들리면 안 된다.
+    full, hidden = rotated_hold_sign(), rotated_hold_sign(hidden=set(range(10, 22)))
+    for seed in range(30):
+        a, _ = generate(full, np.random.default_rng(seed), "shape", finger=1, shape_op="extend")
+        b, _ = generate(hidden, np.random.default_rng(seed), "shape", finger=1, shape_op="extend")
+        assert index_direction_range(b) <= index_direction_range(a) + 2.0, seed
 
 
 def slow_index_fold(n):
@@ -705,11 +802,12 @@ def slow_index_fold(n):
 MAX_JUMP_RATIO = 2.5
 
 
+@pytest.mark.usefixtures("no_finger_noise")
 @pytest.mark.parametrize("n,seeds", [(32, 30), (60, 30), (300, 30)])
 def test_slow_fold_has_no_jump(n, seeds):
     # 기준이 2배가 아니라 2.5배인 이유: 접기 강도 w를 openness로 잇는 새 방식은 느린 동작에서도
     # 약 2배에서 멈춘다 (w가 0 → 1로 바뀌는 openness 1.2~1.35 구간에서 손끝이 조금 빨라짐).
-    # 프레임을 골라 접는 예전 방식은 300 프레임에서 8배를 넘으므로 2.5배로도 충분히 구별된다.
+    # 프레임을 골라 접는 예전 방식은 300 프레임에서 최대 8배를 넘으므로 2.5배로도 충분히 구별된다.
     src = slow_index_fold(n)
     tip = FINGER_CHAINS[1][-1]
     step0 = np.linalg.norm(np.diff(src["hand_shape_raw"][:, 1, tip], axis=0), axis=1).max()
@@ -741,35 +839,137 @@ def test_no_effective_change_raises():
         generate(src, np.random.default_rng(0), "shape")
 
 
+# ---------------------------------------------------------------- 공통 손가락 떨림
+
+
+def noise_part(src, kind, seed, monkeypatch):
+    """같은 시드로 떨림을 켠 결과와 끈 결과의 차이 (hand_shape_raw). 떨림 밖의 난수 소비는 같다."""
+    noisy, _ = generate(src, np.random.default_rng(seed), kind)
+    with monkeypatch.context() as m:
+        m.setattr(gen_module, "FINGER_NOISE_MAX", 0.0)
+        clean, _ = generate(src, np.random.default_rng(seed), kind)
+    return noisy, noisy["hand_shape_raw"] - clean["hand_shape_raw"]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_finger_noise_in_all_kinds(kind, monkeypatch):
+    src = SAMPLES["human_two"]()
+    for seed in range(5):
+        out, diff = noise_part(src, kind, seed, monkeypatch)
+        for k in (0, 1):
+            vis = visible(src, k)
+            assert (diff[~vis, k] == 0).all()
+            d = diff[vis, k]
+            assert np.allclose(d[:, 0], 0)  # 손목
+            for chain in FINGER_CHAINS:  # 다섯 손가락 모두, 첫 관절을 뺀 관절 3개에만
+                assert np.allclose(d[:, chain[1]], 0)
+                assert np.abs(d[:, list(chain[2:])]).max() > 0
+                assert d[:, list(chain[2:])].std() <= gen_module.FINGER_NOISE_MAX * 1.5
+            for i in np.flatnonzero(vis):
+                assert np.allclose(out["hand_angle_raw"][i, k], joint_angles(out["hand_shape_raw"][i, k]))
+
+
+def test_finger_noise_same_distribution_in_normal_and_shape(monkeypatch):
+    src = SAMPLES["human"]()
+    sigmas = {}
+    for kind in ("normal", "shape"):
+        est = []
+        for seed in range(60):
+            _, diff = noise_part(src, kind, seed, monkeypatch)
+            d = diff[visible(src, 1), 1]
+            est += [d[:, list(chain[2:])].std() for chain in FINGER_CHAINS]
+        sigmas[kind] = np.array(est)
+    a, b = sigmas["normal"], sigmas["shape"]
+    assert abs(a.mean() - gen_module.FINGER_NOISE_MAX / 2) < 0.004
+    assert abs(a.mean() - b.mean()) < 0.003
+    assert np.allclose(np.quantile(a, [0.1, 0.5, 0.9]), np.quantile(b, [0.1, 0.5, 0.9]), atol=0.006)
+
+
 # ---------------------------------------------------------------- 실제 손가락과 구별되는지 (AUC)
+# 비교할 손은 생성기 함수(fold_finger, extend_finger, smooth_curve)를 쓰지 않고 3차원으로 만든다:
+# 손가락 마디를 손바닥 앞쪽(화면 쪽)으로 굽혀 화면에 투영한다 (마디 길이 × cos(누적 굽힘각)).
 
-NOISE = 0.015  # 좌표 떨림 (손 크기 배수, 좌표마다)
+OBS_NOISE = 0.012  # 관측 떨림 표준편차 (손 크기 배수)
+OPEN_FLEX = (5.0, 8.0)  # 편 손가락: 관절당 굽힘 (도)
+CLOSED_FLEX = (68.0, 98.0, 55.0)  # 접힌 손가락: 관절별 굽힘 (도) 근처
+AUC_MAX = 0.9
 
 
-def realistic_index_sample(rng, state):
-    """검지가 실제로 펴졌거나(open) 접힌(closed) 동작. 좌표 떨림, 손가락의 느린 움직임, 손 전체의 느린 회전."""
+def slow_wave(rng, t, amp):
+    """느린 움직임: 진폭 amp(도) 이하, 시퀀스 동안 0.2~1 주기인 사인파."""
+    return rng.uniform(0, amp) * np.sin(2 * np.pi * rng.uniform(0.2, 1.0) * t + rng.uniform(0, 2 * np.pi))
+
+
+def hand3d_sequence(rng, index_state, fast_rot):
+    """검지가 index_state(open/closed)이고 중지~소지는 접힌 손. 정규화 전 좌표 (n, 21, 2)."""
     n = int(rng.integers(40, 81))
-    frames = np.arange(n)
-    rot = np.radians(smooth_curve(rng, 5.0, frames))
-    pts = np.repeat(hand_points({1: OPEN, 2: FIST, 3: FIST, 4: FIST})[None], n, axis=0)
-    slow = np.stack([smooth_curve(rng, 4.0, frames) for _ in range(3)], axis=1)
-    if state == "open":
-        bends = rng.choice((-1, 1)) * rng.uniform(0, 10, 3)[None] + slow
-        pts = extend_finger(pts, 1, np.array(HUMAN_SEG) * rng.uniform(0.9, 1.1, 3), bends)
-    else:
-        pts = fold_finger(pts, 1, np.array(FOLD_ANGLES_DEG) + rng.uniform(-10, 10, 3)[None] + slow)
-    c, s = np.cos(rot), np.sin(rot)
+    t = np.linspace(0, 1, n)
+    pts = np.zeros((n, 21, 2))
+    pts[:, 1:5] = THUMB
+    for f in range(1, 5):
+        state = index_state if f == 1 else "closed"
+        if state == "open":
+            flex = rng.uniform(*OPEN_FLEX, 3)
+        else:
+            flex = np.array(CLOSED_FLEX) + rng.uniform(-6, 6, 3)
+        flex = flex[None, :] + np.stack([slow_wave(rng, t, 4.0) for _ in range(3)], axis=1)  # (n, 3)
+        lengths = np.array(HUMAN_SEG) * rng.uniform(0.95, 1.05, 3)
+        proj = lengths[None, :] * np.cos(np.radians(np.cumsum(flex, axis=1)))  # 화면에 투영한 마디 길이
+        u = finger_unit(f)
+        chain = FINGER_CHAINS[f]
+        pts[:, chain[1]] = BASE_DIST[f] * u
+        for i in range(1, 4):
+            pts[:, chain[i + 1]] = pts[:, chain[i]] + proj[:, i - 1, None] * u
+    rot = slow_wave(rng, t, 5.0)
+    if fast_rot:
+        rot = rot + rng.uniform(-3, 3, n)
+    c, s = np.cos(np.radians(rot)), np.sin(np.radians(rot))
     pts = np.stack([c[:, None] * pts[..., 0] - s[:, None] * pts[..., 1],
                     s[:, None] * pts[..., 0] + c[:, None] * pts[..., 1]], axis=-1)
-    pts[:, 1:] += rng.normal(0, NOISE, pts[:, 1:].shape)
-    return raw(frames_from_points(pts))
+    return pts + rng.normal(0, OBS_NOISE, pts.shape)  # 전처리가 손목 원점으로 옮기고 손 크기로 나눈다
 
 
-def angle_features(r):
-    """재표본화 뒤 검지 관절각 3개의 시간 범위와 평균 변화량."""
+def motion_features(r):
+    """재표본화 뒤: 검지 끝 평균 속도, 네 손가락 끝 평균 속도의 최댓값, 다른 손가락 대비 상대 속도, 검지 마디 3개 길이,
+    검지 관절각 3개의 범위(최대 - 최소)와 평균 변화량(프레임 간 |차이|의 평균)."""
     res = resample_sequence(r)
-    a = res["hand_angle"][res["mask"][:, 21] == 1, 1, 3:6]
-    return np.concatenate([np.ptp(a, axis=0), np.abs(np.diff(a, axis=0)).mean(axis=0)])
+    ok = res["mask"][:, 21] == 1
+    hs = res["hand_shape"][ok, 1]
+    speed = [np.linalg.norm(np.diff(hs[:, FINGER_CHAINS[f][-1]], axis=0), axis=1).mean() for f in range(1, 5)]
+    chain = FINGER_CHAINS[1]
+    seg = [np.linalg.norm(hs[:, chain[i + 1]] - hs[:, chain[i]], axis=1).mean() for i in range(1, 4)]
+    ang = res["hand_angle"][ok, 1, 3:6]  # 검지 관절각 3개 (joint_angles 순서: 엄지 0~2, 검지 3~5)
+    rng_ = ang.max(axis=0) - ang.min(axis=0)
+    change = np.abs(np.diff(ang, axis=0)).mean(axis=0)
+    return np.array([speed[0], max(speed), speed[0] / np.mean(speed[1:]), *seg, *rng_, *change])
+
+
+FEATURE_NAMES = ("index_speed", "max_speed", "relative_speed", "seg1", "seg2", "seg3",
+                 "angle1_range", "angle2_range", "angle3_range", "angle1_change", "angle2_change", "angle3_change")
+
+
+@pytest.mark.parametrize("fast_rot", [False, True], ids=["slow_rot", "fast_rot"])
+@pytest.mark.parametrize("op", ["fold", "extend"])
+def test_synthetic_finger_is_not_separable_from_real(op, fast_rot):
+    # 접기: 진짜 접힌 검지를 normal로 처리한 것 vs 편 검지를 shape(fold)로 접은 것. 펴기는 반대.
+    target, source = ("closed", "open") if op == "fold" else ("open", "closed")
+    rng = np.random.default_rng(2024 + fast_rot)
+    real, made = [], []
+    seed = 0
+    while len(made) < 80:
+        seed += 1
+        assert seed < 200, "생성 실패가 너무 많음"
+        src = raw(frames_from_points(hand3d_sequence(rng, source, fast_rot)))
+        try:
+            out, _ = generate(src, np.random.default_rng(seed), "shape", finger=1, shape_op=op)
+        except ValueError:
+            continue
+        made.append(motion_features(out))
+        ref = raw(frames_from_points(hand3d_sequence(rng, target, fast_rot)))
+        real.append(motion_features(generate(ref, np.random.default_rng(10_000 + seed), "normal")[0]))
+    real, made = np.array(real), np.array(made)
+    aucs = {name: auc(real[:, j], made[:, j]) for j, name in enumerate(FEATURE_NAMES)}
+    assert max(aucs.values()) <= AUC_MAX, aucs
 
 
 def auc(x, y):
@@ -779,24 +979,10 @@ def auc(x, y):
     return max(a, 1 - a)
 
 
-def test_synthetic_fingers_are_not_separable_by_angle_motion():
-    rng = np.random.default_rng(123)
-    n = 100
-    real_open, real_closed, made_open, made_closed = [], [], [], []
-    for s in range(n):
-        o, c = realistic_index_sample(rng, "open"), realistic_index_sample(rng, "closed")
-        real_open.append(angle_features(o))
-        real_closed.append(angle_features(c))
-        made_open.append(angle_features(generate(c, np.random.default_rng(s), "shape", finger=1, shape_op="extend")[0]))
-        made_closed.append(angle_features(generate(o, np.random.default_rng(s), "shape", finger=1, shape_op="fold")[0]))
-    pairs = {"open": (real_open, made_open), "closed": (real_closed, made_closed)}
-    aucs = {(name, j): auc(np.array(a)[:, j], np.array(b)[:, j]) for name, (a, b) in pairs.items() for j in range(6)}
-    assert max(aucs.values()) <= 0.9, aucs
-
-
 # ---------------------------------------------------------------- 대상 손
 
 
+@pytest.mark.usefixtures("no_finger_noise")
 def test_both_hand_word_targets_both_hands_over_seeds():
     src = SAMPLES["both_hands"]()
     hands = set()
@@ -813,6 +999,7 @@ def test_left_hand_word_targets_left_hand():
     assert meta["hand"] == "l"
 
 
+@pytest.mark.usefixtures("no_finger_noise")
 def test_both_errors_on_same_hand():
     src = two_human_raw(HUMAN_HANDS["open"], HUMAN_HANDS["open"])
     hands = set()
@@ -826,6 +1013,7 @@ def test_both_errors_on_same_hand():
     assert hands == {0, 1}
 
 
+@pytest.mark.usefixtures("no_finger_noise")
 @pytest.mark.parametrize("hand", ["l", "r"])
 @pytest.mark.parametrize("kind", ["shape", "position", "both"])
 def test_given_hand_is_used(hand, kind):
@@ -855,6 +1043,7 @@ def test_other_hand_is_tried_when_one_has_no_candidate():
 # ---------------------------------------------------------------- 수위 오류
 
 
+@pytest.mark.usefixtures("no_finger_noise")
 @pytest.mark.parametrize("sample", SAMPLES)
 @pytest.mark.parametrize("kind", ["normal", "position"])
 def test_position_error_has_no_finger_change(sample, kind):

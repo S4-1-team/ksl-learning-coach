@@ -6,15 +6,19 @@
 - position: 수위만 틀림 (손목 위치를 상하좌우로 옮김)
 - both:     둘 다 틀림 (같은 손에 두 오류)
 
-네 종류 모두 같은 분포의 작은 흔들림(수형 회전, 수위 이동)을 준다. 정상 표본에만 흔들림이
-없으면 모델이 "흔들림이 있으면 오류"라는 합성 흔적을 외우기 때문이다.
+네 종류 모두 같은 분포의 작은 흔들림(수형 회전, 손가락 떨림, 수위 이동)을 준다. 정상 표본에만
+흔들림이 없으면 모델이 "흔들림이 있으면 오류"라는 합성 흔적을 외우기 때문이다.
 
 수형 오류는 검지~소지(1~4)만 변형한다. 엄지는 구조가 달라 다음 버전에서 다룬다.
 - 손가락이 펴졌는지는 openness = |손가락 끝 - 손목| / |첫 관절 - 손목| (프레임별)로 본다.
 - 접기는 편 손가락에만, 펴기는 접힌 손가락에만 한다. 이미 접힌 손가락을 또 접으면 오히려
   반쯤 펴지는 표본이 나오기 때문이다.
-- 원래 떨림 보존: 좌표를 시간축 중앙값 필터로 부드럽게 한 base로 접기·펴기를 계산하고,
-  떨림 res = pts - base(±RESIDUAL_CLIP로 자름)를 바꾼 손가락 관절 3개에 다시 더한다.
+- 손 전체 움직임 분리: 손바닥 점(5, 9, 13, 17)의 중앙값 T를 프레임마다 맞추는 회전·배율 S를 구해
+  손 좌표를 S로 되돌린 q에서 계산하고, 결과를 S로 다시 옮긴다. 손 전체 회전이 손가락 떨림으로
+  섞이지 않게 하기 위함이다.
+- 원래 떨림 보존: q를 시간축 중앙값 필터로 부드럽게 한 base로 접기·펴기를 계산하고,
+  떨림 res = q - base(±RESIDUAL_CLIP로 자름)를 바꾼 손가락 관절 3개에 다시 더한다.
+  중앙값 필터는 프레임 번호가 이어진 구간마다 따로 쓴다 (가려진 구간의 앞뒤를 섞지 않음).
 - 접기 강도 w는 openness(base)에 따라 0~1로 이어진다 (프레임을 골라 접으면 경계에서 튐).
 - 변형 수치는 표본마다 한 번 뽑은 값에 느린 변화(smooth)를 더한다. 늘 같은 수치를 쓰면
   모델이 합성 손 모양 자체를 외운다.
@@ -50,6 +54,8 @@ SLOW_LENGTH = 0.04  # 느린 변화: 펴기 마디 길이 ±이 비율
 SMOOTH_KNOTS = 4  # 느린 변화: 구간 전체에 고르게 놓는 점 수 (그 사이는 선형 보간)
 MEDIAN_WINDOW = 5  # 원래 떨림 보존: 시간축 중앙값 필터 창 (가장자리는 끝값 반복)
 RESIDUAL_CLIP = 0.1  # 원래 떨림 보존: 다시 더하는 떨림 상한 (손 크기 배수, 좌표마다)
+FINGER_NOISE_MAX = 0.04  # 공통 손가락 떨림: 손가락마다 표준편차를 0~이 값에서 뽑음 (손 크기 배수)
+PALM_POINTS = (5, 9, 13, 17)  # 손 전체 움직임(회전·배율)을 구하는 손바닥 점 (각 손가락의 첫 관절)
 OPEN_MIN = 1.5  # openness가 이 값 이상이면 편 손가락
 CLOSED_MAX = 1.2  # openness가 이 값 이하이면 접힌 손가락
 CANDIDATE_RATIO = 0.5  # 보이는 프레임의 이 비율 이상이 편(접힌) 손가락이어야 접기(펴기) 후보
@@ -119,6 +125,42 @@ def median_smooth(pts, window=MEDIAN_WINDOW):
     return np.median(windows, axis=-1)
 
 
+def median_smooth_runs(pts, frames, window=MEDIAN_WINDOW):
+    """프레임 번호가 이어진 구간마다 따로 median_smooth. 가려진 구간의 앞뒤를 섞지 않는다.
+
+    pts: (F, ...) 보이는 프레임의 값, frames: (F,) 그 프레임 번호 (오름차순)
+    """
+    out = np.empty_like(pts, dtype=np.float64)
+    cuts = np.flatnonzero(np.diff(frames) != 1) + 1
+    for run in np.split(np.arange(len(frames)), cuts):
+        out[run] = median_smooth(pts[run], window)
+    return out
+
+
+def palm_motion(pts):
+    """프레임별 손 전체 회전·배율 z (복소수). 손목 원점이라 이동은 없다.
+
+    T = 보이는 프레임 전체의 PALM_POINTS 중앙값(기준 손바닥). 프레임마다 T를 그 프레임의 네 점에
+    맞추는 z를 최소제곱으로 구한다: z = Σ p·conj(t) / Σ|t|². 계산할 수 없으면 None.
+    """
+    c = pts[..., 0] + 1j * pts[..., 1]
+    t = np.median(pts[:, PALM_POINTS], axis=0)
+    t = t[:, 0] + 1j * t[:, 1]
+    tt = np.sum(np.abs(t) ** 2)
+    if not tt > 0:
+        return None
+    z = (c[:, PALM_POINTS] * np.conj(t)).sum(axis=1) / tt
+    if not (np.abs(z) > 0).all():
+        return None
+    return z
+
+
+def _apply_motion(pts, z):
+    """손 좌표 (F, 21, 2)에 프레임별 복소수 z를 곱한다 (회전·배율)."""
+    c = (pts[..., 0] + 1j * pts[..., 1]) * z[:, None]
+    return np.stack([c.real, c.imag], axis=-1)
+
+
 def smooth_curve(rng, amp, frames):
     """느린 변화: 구간 전체에 고르게 놓은 SMOOTH_KNOTS개 점의 값을 -amp~amp에서 뽑아 선형 보간.
 
@@ -141,6 +183,7 @@ def fold_finger(pts, finger, angles_deg=FOLD_ANGLES_DEG, weight=1.0):
     """손가락 하나를 접는다. pts: (F, 21, 2) → 새 배열.
 
     사슬의 첫 관절은 그대로 두고, 마디 벡터 3개에 1 + w·(cos(각도) - 1)을 곱해 관절을 차례로 다시 잇는다.
+    접히는 도중 관절각이 0도와 180도 사이로 바뀌는 것은 진짜 손을 2차원으로 투영해도 생긴다.
     angles_deg: (3,) 또는 (F, 3), weight: 스칼라 또는 (F,)
     """
     out = np.array(pts, dtype=np.float64, copy=True)
@@ -279,23 +322,33 @@ def _recompute_angles(out, k, vis):
 def _apply_shape_error(out, k, rng, finger=None, shape_op=None):
     """k번 손의 손가락 하나를 접거나 편다. 조건을 맞추는 (손가락, 변형)을 무작위 순서로 고른다.
 
-    성공하면 out을 바꾸고 (finger, op)를, 후보가 없으면 ValueError. 공통 회전 전에 부른다.
+    성공하면 out을 바꾸고 (finger, op)를, 후보가 없으면 ValueError. 공통 회전·손가락 떨림 전에 부른다.
+
+    순서: 손 전체 회전·배율 z를 구해 q = pts / z로 되돌림 → q에서 구간별 중앙값 base, 떨림 res,
+    접기·펴기와 조건 검사 → 바꾼 손가락 관절 3개만 z로 다시 옮김 (첫 관절과 다른 손가락은 원본 그대로).
     """
     vis = hand_visible(out["mask_raw"], k)
     frames = np.flatnonzero(vis)
     params = draw_shape_params(rng, frames)
     pts = np.array(out["hand_shape_raw"][vis, k], dtype=np.float64)
-    base = median_smooth(pts)
-    res = np.clip(pts - base, -RESIDUAL_CLIP, RESIDUAL_CLIP)
+    z = palm_motion(pts)
+    if z is None:
+        raise ValueError("손바닥 점으로 손 전체 움직임을 구할 수 없음 (후보 없음)")
+    q = _apply_motion(pts, 1 / z)
+    base = median_smooth_runs(q, frames)
+    res = np.clip(q - base, -RESIDUAL_CLIP, RESIDUAL_CLIP)
     before_res = resample_sequence(out)
     fingers = [finger] if finger is not None else list(SHAPE_FINGERS)
     ops = [shape_op] if shape_op is not None else list(SHAPE_OPS)
     candidates = [(f, op) for f in fingers for op in ops]
     for idx in rng.permutation(len(candidates)):
         f, op = candidates[idx]
-        after = _TRY[op](pts, base, res, f, params[op])
-        if after is None:
+        after_q = _TRY[op](q, base, res, f, params[op])
+        if after_q is None:
             continue
+        joints = list(FINGER_CHAINS[f][2:])
+        after = pts.copy()
+        after[:, joints] = _apply_motion(after_q, z)[:, joints]
         hand_shape = np.array(out["hand_shape_raw"], dtype=np.float64, copy=True)
         hand_shape[vis, k] = after
         if _resampled_tip_shift(before_res, out, hand_shape, k, f) < MIN_TIP_SHIFT:
@@ -304,6 +357,21 @@ def _apply_shape_error(out, k, rng, finger=None, shape_op=None):
         _recompute_angles(out, k, vis)
         return int(f), op
     raise ValueError("조건을 맞추는 손가락 변형이 없음 (편 손가락도 접힌 손가락도 없거나 효과가 작음)")
+
+
+def _finger_noise(out, k, rng):
+    """공통 손가락 떨림: k번 손의 다섯 손가락마다 세기 sigma를 0~FINGER_NOISE_MAX에서 한 번 뽑고,
+    첫 관절을 뺀 관절 3개의 x, y에 프레임별 정규분포 떨림(표준편차 sigma)을 더한다.
+    각도는 다시 계산하지 않는다 (뒤이은 _rotate_hand가 다시 계산)."""
+    vis = hand_visible(out["mask_raw"], k)
+    if not vis.any():
+        return
+    pts = np.array(out["hand_shape_raw"][vis, k], dtype=np.float64)
+    for chain in FINGER_CHAINS:
+        sigma = rng.uniform(0.0, FINGER_NOISE_MAX)
+        joints = list(chain[2:])
+        pts[:, joints] += rng.normal(0.0, sigma, size=(len(pts), len(joints), 2))
+    out["hand_shape_raw"][vis, k] = pts
 
 
 def _rotate_hand(out, k, deg):
@@ -424,8 +492,10 @@ def generate(raw, rng, kind=None, *, hand=None, finger=None, shape_op=None, dire
             raise ValueError("어느 손에도 조건을 맞추는 손가락 변형이 없음")
         meta["hand"] = HAND_NAMES[target]
 
-    # 공통 흔들림: 수형 회전은 손마다, 수위 이동은 한 번 뽑아 두 손에 같게 (두 손의 상대 위치 유지)
+    # 공통 흔들림 (수형 오류의 조건 검사가 모두 끝난 뒤): 손가락 떨림과 수형 회전은 손마다,
+    # 수위 이동은 한 번 뽑아 두 손에 같게 (두 손의 상대 위치 유지)
     for k in range(2):
+        _finger_noise(out, k, rng)
         _rotate_hand(out, k, rng.uniform(-JITTER_ROT_DEG, JITTER_ROT_DEG))
     jitter = _random_small_shift(rng)
     for k in range(2):
