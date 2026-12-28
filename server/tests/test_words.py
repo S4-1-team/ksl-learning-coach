@@ -29,3 +29,15 @@ def test_words_sorted_by_order(tmp_path, monkeypatch):
 
     words = client.get("/api/v1/words").json()["words"]
     assert [word["id"] for word in words] == ["w01", "w02", "w03"]
+
+
+def test_words_are_the_agreed_50():
+    words = client.get("/api/v1/words").json()["words"]
+    assert [word["id"] for word in words] == [f"w{n:02d}" for n in range(1, 51)]
+    assert len({word["gloss"] for word in words}) == 50
+    assert {word["position_zone"] for word in words} <= {"head_above", "face", "torso"}
+
+    # P3가 같은 그룹의 다른 단어를 추천할 수 있게 그룹마다 3개 이상, 이웃한 단어끼리는 다른 그룹
+    groups = [word["shape_group"] for word in words]
+    assert min(groups.count(group) for group in groups) >= 3
+    assert all(a != b for a, b in zip(groups, groups[1:]))
