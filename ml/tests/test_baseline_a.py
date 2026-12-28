@@ -113,3 +113,18 @@ def test_too_few_frames_with_shoulders(ref):
         f["body"] = copy.deepcopy(f["body"])
         f["body"]["r_shoulder"][-1] = 0.1
     assert judge(raw(frames), ref)["hold_reason"] == "TOO_FEW_FRAMES"
+
+
+def test_no_direction_when_errors_cancel_out():
+    # 앞 절반은 오른쪽, 뒤 절반은 왼쪽으로 같은 만큼 벗어나면 "아래로" 같은 엉뚱한 안내가 나오면 안 된다
+    ref = raw(make_sign(n=40, path=lambda t: (0.45, 0.45)))
+    user = raw(make_sign(n=40, path=lambda t: (0.45 + (0.2 if t < 0.5 else -0.2), 0.45)))
+    r = judge(user, ref)
+    assert r["position"]["verdict"] == "wrong" and r["position"]["direction"] is None
+
+
+def test_nan_features_are_rejected(ref):
+    broken = copy.deepcopy(ref)
+    broken["hand_shape_raw"][5] = np.nan
+    with pytest.raises(ValueError):
+        judge(broken, ref)
