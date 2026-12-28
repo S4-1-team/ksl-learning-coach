@@ -4,7 +4,7 @@
 - 키포인트는 이름 키, 좌우(l_/r_)는 사용자 기준
 - 손의 좌우는 손 모델 라벨이 아니라 손목이 몸의 l_wrist·r_wrist 중 어디에 가까운지로 정함
 - 0~1 비율 좌표를 픽셀로 바꾼 뒤 계산
-- 수형: 손목(0번) 원점, 손 크기로 나눈 손 좌표 21점 + 관절 각도 15개
+- 수형: 손목(0번) 원점, 손 크기(손바닥 길이 5개 중 가장 긴 것)로 나눈 손 좌표 21점 + 관절 각도 15개
 - 수위: 양어깨 중점 원점, 어깨 너비로 나눈 손목 위치
 - 손이 없으면 몸 손목으로 대신하지 않음 (판정에서 HAND_NOT_VISIBLE)
 
@@ -35,7 +35,9 @@ FINGER_CHAINS = (
     (0, 13, 14, 15, 16),  # 약지
     (0, 17, 18, 19, 20),  # 소지
 )
-HAND_SIZE_REF = 9  # 손 크기 = 손목(0) ~ 중지 시작 관절(9) 거리
+# 손 크기 = 이 손바닥 길이들 중 가장 긴 것 (손목~검지·중지·약지·소지 시작 관절, 검지~소지 시작 관절).
+# 손목~중지 하나로 나누면 손이 카메라 쪽으로 기울 때 그 길이가 0에 가까워져 좌표가 크게 튄다
+HAND_SIZE_PAIRS = ((0, 5), (0, 9), (0, 13), (0, 17), (5, 17))
 
 
 def to_pixels(points, width, height):
@@ -54,9 +56,9 @@ def visibility(v):
 
 
 def body_point(body, key, width, height):
-    """몸 점 하나를 픽셀로. 없거나 visibility가 낮으면 None."""
+    """몸 점 하나를 픽셀로. 없거나 visibility가 낮거나 숫자가 아니면(NaN) None."""
     v = (body or {}).get(key)
-    if v is None or visibility(v) < BODY_VIS_MIN:
+    if v is None or not np.isfinite(np.asarray(v, dtype=np.float64)).all() or visibility(v) < BODY_VIS_MIN:
         return None
     return to_pixels(v, width, height)
 
@@ -76,6 +78,9 @@ def assign_hands(body, hands, width, height):
     if not hands or (lw is None and rw is None):
         return out
     px = [(to_pixels(h["points"], width, height), h.get("score")) for h in hands[:2]]
+    px = [h for h in px if usable_hand(h[0])]
+    if not px:
+        return out
 
     def d(hand, wrist):
         return float(np.linalg.norm(hand[0][0] - wrist))
@@ -107,11 +112,19 @@ def assign_hands(body, hands, width, height):
     return out
 
 
+def hand_size(hand_px):
+    """손 크기: HAND_SIZE_PAIRS 길이 중 가장 긴 것."""
+    return float(max(np.linalg.norm(hand_px[a] - hand_px[b]) for a, b in HAND_SIZE_PAIRS))
+
+
+def usable_hand(hand_px):
+    """판정에 쓸 수 있는 손인지. 좌표가 NaN·무한대거나 손바닥이 한 점이면 못 찾은 손으로 본다."""
+    return bool(np.isfinite(hand_px).all()) and hand_size(hand_px) > 0
+
+
 def normalize_hand(hand_px):
     """수형용: 손목 원점, 손 크기로 나눔. (21, 2)"""
-    rel = hand_px - hand_px[0]
-    size = np.linalg.norm(rel[HAND_SIZE_REF])
-    return rel / size if size > 0 else rel
+    return (hand_px - hand_px[0]) / hand_size(hand_px)
 
 
 def joint_angles(hand_px):
