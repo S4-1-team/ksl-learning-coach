@@ -60,3 +60,10 @@ export function toCapture({ fps, width, height, frames }) {
 export function toJudgeRequest({ wordId, sessionId, capture }) {
   return { word_id: wordId, session_id: sessionId, capture }
 }
+
+// 첫 프레임과 마지막 프레임 사이 간격으로 fps 계산 (첫 프레임 t가 0이 아닐 수 있음)
+export function measureFps(frames) {
+  if (frames.length < 2) return 0
+  const spanS = (frames[frames.length - 1].t - frames[0].t) / 1000
+  return spanS > 0 ? Math.round((frames.length - 1) / spanS) : 0
+}

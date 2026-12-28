@@ -134,3 +134,8 @@ button:disabled {
 .summary dd {
   margin: 0;
 }
+
+.notice {
+  margin-top: 12px;
+  color: #b45309;
+}

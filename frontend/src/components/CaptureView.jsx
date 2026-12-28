@@ -4,7 +4,7 @@
 // - 영상은 어디에도 보내거나 저장하지 않는다
 import { useEffect, useRef, useState } from 'react'
 
-import { toCapture, toFrame, toJudgeRequest } from '../lib/keypoints.js'
+import { measureFps, toCapture, toFrame, toJudgeRequest } from '../lib/keypoints.js'
 import { createLandmarkers } from '../lib/landmarkers.js'
 
 const TARGET_FPS = 30 // 저장 간격 (명세 제안 15~30fps)
@@ -25,10 +25,11 @@ export default function CaptureView() {
   const videoRef = useRef(null)
   const canvasRef = useRef(null)
   const landmarkersRef = useRef(null)
-  const recRef = useRef({ active: false, startAt: 0, lastT: -Infinity, frames: [] })
+  const recRef = useRef({ active: false, startAt: 0, lastT: -Infinity, frames: [], timer: 0 })
 
   const [status, setStatus] = useState('loading') // loading | ready | error
   const [errorMessage, setErrorMessage] = useState('')
+  const [notice, setNotice] = useState('') // 촬영 관련 안내 (오류 화면과 별개)
   const [recording, setRecording] = useState(false)
   const [request, setRequest] = useState(null) // 촬영이 끝난 판정 요청 JSON
   const [wordId, setWordId] = useState('w01')
@@ -78,15 +79,27 @@ export default function CaptureView() {
       }
     }
 
+    function stopStream() {
+      stream?.getTracks().forEach((track) => track.stop())
+      stream = null
+    }
+
     function finishRecording() {
       const rec = recRef.current
+      if (!rec.active) return
       rec.active = false
+      clearTimeout(rec.timer)
+      setRecording(false)
       const video = videoRef.current
       const frames = rec.frames
-      const durationS = frames.length > 1 ? frames[frames.length - 1].t / 1000 : 0
-      const fps = durationS > 0 ? Math.round((frames.length - 1) / durationS) : 0
+      // 프레임이 하나도 없으면 저장할 요청을 만들지 않는다 (서버에서 INVALID_FRAMES).
+      // 1~몇 개는 그대로 둔다 (서버가 TOO_FEW_FRAMES 보류로 처리)
+      if (frames.length === 0) {
+        setNotice('저장된 프레임이 없어요. 다시 촬영해 주세요.')
+        return
+      }
+      const fps = measureFps(frames)
       const capture = toCapture({ fps, width: video.videoWidth, height: video.videoHeight, frames })
-      setRecording(false)
       setRequest({ capture })
     }
 
@@ -103,11 +116,12 @@ export default function CaptureView() {
         const rec = recRef.current
         if (rec.active) {
           const t = now - rec.startAt
-          if (t - rec.lastT >= 1000 / TARGET_FPS - 1) {
+          // 최대 길이를 넘은 프레임은 넣지 않고 바로 끝낸다
+          if (t > MAX_MS) finishRecording()
+          else if (t - rec.lastT >= 1000 / TARGET_FPS - 1) {
             rec.frames.push(toFrame(t, handResult, poseResult))
             rec.lastT = t
           }
-          if (t >= MAX_MS) finishRecording()
         }
       }
       rafId = requestAnimationFrame(loop)
@@ -119,7 +133,10 @@ export default function CaptureView() {
           video: { width: { ideal: 1280 }, height: { ideal: 720 } },
           audio: false,
         })
-        if (cancelled) return
+        if (cancelled) {
+          stopStream()
+          return
+        }
         videoRef.current.srcObject = stream
         await videoRef.current.play()
 
@@ -133,6 +150,7 @@ export default function CaptureView() {
         setStatus('ready')
         rafId = requestAnimationFrame(loop)
       } catch (err) {
+        stopStream() // 카메라를 받은 뒤 실패해도 카메라를 끈다
         if (cancelled) return
         setStatus('error')
         setErrorMessage(
@@ -152,7 +170,9 @@ export default function CaptureView() {
     return () => {
       cancelled = true
       cancelAnimationFrame(rafId)
-      stream?.getTracks().forEach((track) => track.stop())
+      clearTimeout(recRef.current.timer)
+      recRef.current.active = false
+      stopStream()
       landmarkersRef.current?.hand.close()
       landmarkersRef.current?.pose.close()
       landmarkersRef.current = null
@@ -161,7 +181,10 @@ export default function CaptureView() {
 
   function startRecording() {
     setRequest(null)
-    recRef.current = { ...recRef.current, active: true, startAt: performance.now(), lastT: -Infinity, frames: [] }
+    setNotice('')
+    // 영상 프레임이 멈춰도 최대 길이에서 끝나도록 타이머를 따로 둔다
+    const timer = setTimeout(() => recRef.current.finish?.(), MAX_MS)
+    recRef.current = { ...recRef.current, active: true, startAt: performance.now(), lastT: -Infinity, frames: [], timer }
     setRecording(true)
   }
 
@@ -211,6 +234,8 @@ export default function CaptureView() {
         </button>
       </div>
 
+      {notice && <p className="notice">{notice}</p>}
+
       {summary && (
         <dl className="summary">
           <dt>프레임</dt>
@@ -238,7 +263,7 @@ function summarize(capture) {
   const shoulderFrames = frames.filter((f) => visible(f.body.l_shoulder) && visible(f.body.r_shoulder)).length
   return {
     frames: frames.length,
-    seconds: frames.length ? (frames[frames.length - 1].t / 1000).toFixed(1) : '0',
+    seconds: frames.length ? ((frames[frames.length - 1].t - frames[0].t) / 1000).toFixed(1) : '0',
     fps,
     width,
     height,
