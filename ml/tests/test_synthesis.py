@@ -394,6 +394,18 @@ def test_too_few_resampled_position_frames_raises(kind):
 
 
 @pytest.mark.parametrize("kind", KINDS)
+def test_low_shoulder_visible_ratio_raises(kind):
+    # 어깨가 30 프레임 중 10 프레임만 보임 (3 프레임마다): MIN_FRAMES와 재표본화 뒤 조건은 통과하지만
+    # 기준선 A라면 BODY_NOT_VISIBLE로 보류하는 입력
+    n = 30
+    src = raw(human_sign(lambda i: HUMAN_HANDS["open"], n=n, shoulder_hidden={i for i in range(n) if i % 3}))
+    assert src["position_valid_raw"][:, 1].sum() == 10 >= MIN_FRAMES
+    assert resample_sequence(src)["position_valid"][:, 1].sum() >= 16
+    with pytest.raises(ValueError, match="VISIBLE_RATIO_MIN"):
+        generate(src, np.random.default_rng(0), kind)
+
+
+@pytest.mark.parametrize("kind", KINDS)
 def test_one_unjudgeable_active_hand_raises(kind):
     n = 30  # 왼손이 앞 15 프레임만 보임: 판정 대상(active)이지만 재표본화 뒤 수위 프레임이 모자람
     src = raw(human_sign(lambda i: HUMAN_HANDS["open"], n=n, left_states_at=lambda i: HUMAN_HANDS["open"],
@@ -815,6 +827,69 @@ def test_slow_fold_has_no_jump(n, seeds):
         out, _ = generate(src, np.random.default_rng(seed), "shape", finger=1)
         step = np.linalg.norm(np.diff(out["hand_shape_raw"][:, 1, tip], axis=0), axis=1).max()
         assert step <= MAX_JUMP_RATIO * step0, (seed, step / step0)
+
+
+def assert_final_shape_ok(src, out, k, finger, op):
+    """떨림과 회전이 들어간 최종 결과가 재표본화 전·후 모두 기준을 만족하는지 (생성기 구현과 따로 계산)."""
+    ra, rb = resample_sequence(src), resample_sequence(out)
+    vis, ok = visible(src, k), ra["mask"][:, k * 21] == 1
+    chain = FINGER_CHAINS[finger]
+    for a, b in ((src["hand_shape_raw"][vis, k], out["hand_shape_raw"][vis, k]),
+                 (ra["hand_shape"][ok, k], rb["hand_shape"][ok, k])):
+        o = np.linalg.norm(b[:, chain[4]], axis=1) / np.linalg.norm(b[:, chain[1]], axis=1)
+        assert (o <= CLOSED_MAX).mean() >= FOLD_DONE_RATIO if op == "fold" else (o >= OPEN_MIN).all()
+        size = np.linalg.norm(a[:, 9], axis=1)
+        assert (np.linalg.norm(b[:, chain[4]] - a[:, chain[4]], axis=1) / size).mean() >= MIN_TIP_SHIFT
+        # 떨림이 없는 점(손목·첫 관절)으로 공통 회전을 구해 되돌려도 이동이 충분해야 한다
+        back = b @ best_rotation(a[0], b[0], [0, 5, 9, 13, 17])
+        assert (np.linalg.norm(back[:, chain[4]] - a[:, chain[4]], axis=1) / size).mean() >= MIN_TIP_SHIFT
+
+
+def test_final_tip_shift_checked_after_noise_and_rotation():
+    # seed 10: 변형 직후에는 MIN_TIP_SHIFT를 넘지만 공통 떨림·회전을 넣으면 0.488로 떨어지던 입력
+    src = human_raw({1: BARELY, 2: FIST, 3: FIST, 4: FIST}, n=12)
+    made = 0
+    for seed in (10, *range(100)):
+        try:
+            out, _ = generate(src, np.random.default_rng(seed), kind="shape", finger=1, shape_op="fold")
+        except ValueError:
+            continue
+        made += 1
+        assert_final_shape_ok(src, out, 1, 1, "fold")
+    assert made > 0  # 모두 거절되어 검사 없이 통과하는 일을 막는다
+
+
+@pytest.mark.parametrize("name", ["open", "fist_curl"])
+def test_final_shape_state_checked_with_large_noise(name, monkeypatch):
+    # 떨림을 크게 키우면 변형 직후에는 맞던 접힘/펴짐이 최종 결과에서 깨질 수 있다: 미달 표본은 반환되지 않아야 한다
+    monkeypatch.setattr(gen_module, "FINGER_NOISE_MAX", 0.4)
+    src = human_raw(HUMAN_HANDS[name])
+    made = 0
+    for seed in range(30):
+        try:
+            out, meta = generate(src, np.random.default_rng(seed), "shape")
+        except ValueError:
+            continue
+        made += 1
+        assert_final_shape_ok(src, out, 1, meta["finger"], meta["shape_op"])
+    assert made > 0
+
+
+def test_final_failure_is_redrawn_then_raises(monkeypatch):
+    src = human_raw(HUMAN_HANDS["open"])
+    calls = []
+
+    def fail_first(*args):
+        calls.append(1)
+        return len(calls) > 1
+
+    monkeypatch.setattr(gen_module, "_final_shape_ok", fail_first)
+    out, meta = generate(src, np.random.default_rng(0), "shape")
+    assert len(calls) == 2
+    assert finger_changed(src, out, 1)  # 다시 뽑아도 정상 반환
+    monkeypatch.setattr(gen_module, "_final_shape_ok", lambda *args: False)
+    with pytest.raises(ValueError):
+        generate(src, np.random.default_rng(0), "shape")
 
 
 def test_half_bent_hand_has_no_candidate():

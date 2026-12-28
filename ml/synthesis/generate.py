@@ -23,10 +23,12 @@
 - 변형 수치는 표본마다 한 번 뽑은 값에 느린 변화(smooth)를 더한다. 늘 같은 수치를 쓰면
   모델이 합성 손 모양 자체를 외운다.
 - 모델 B는 재표본화한 입력을 보므로, 재표본화 뒤에도 손가락 끝이 충분히 움직였는지 확인한다.
+- 공통 손가락 떨림과 회전까지 넣은 최종 결과로 접힘/펴짐과 손끝 이동을 재표본화 전·후 모두 다시
+  검사한다. 미달이면 변형과 흔들림을 통째로 다시 뽑고, MAX_SHAPE_DRAWS번 안에 못 맞추면 ValueError.
 
-입력 조건: active_hands()의 모든 손이 유효한 수위 프레임 MIN_FRAMES 이상, 재표본화 뒤
-position_valid MIN_RESAMPLED_POSITION 이상이어야 한다 (판정할 수 없는 요소에 correct를 붙이지
-않기 위함). 못 맞추면 종류와 상관없이 ValueError.
+입력 조건: active_hands()의 모든 손이 유효한 수위 프레임(어깨와 손이 함께 보임) MIN_FRAMES 이상,
+그 비율이 기준선 A의 VISIBLE_RATIO_MIN 이상, 재표본화 뒤 position_valid MIN_RESAMPLED_POSITION 이상이어야
+한다 (판정할 수 없는 요소에 correct를 붙이지 않기 위함). 못 맞추면 종류와 상관없이 ValueError.
 
 입력은 preprocess.preprocess_sequence()의 결과(재표본화 전, *_raw)다. 원본은 바꾸지 않고
 같은 키·모양·자료형의 복사본을 돌려주므로 그대로 judge()와 resample_sequence()에 넣을 수 있다.
@@ -38,7 +40,7 @@ import copy
 
 import numpy as np
 
-from judge.baseline_a import MIN_FRAMES, active_hands
+from judge.baseline_a import MIN_FRAMES, VISIBLE_RATIO_MIN, active_hands
 from judge.preprocess import (FINGER_CHAINS, HAND_SIZE_REF, N_HAND, hand_visible, joint_angles, position_valid,
                               resample_sequence)
 
@@ -66,6 +68,7 @@ POSITION_SHIFT = (0.4, 0.8)  # 수위 오류 이동 크기 (어깨 너비 배수
 JITTER_ROT_DEG = 5.0  # 공통 흔들림: 손마다 시퀀스 전체 회전 ±이 값(도)
 JITTER_SHIFT_MAX = 0.1  # 공통 흔들림: 시퀀스 전체 이동 크기 상한 (어깨 너비 배수, 두 손에 같게)
 MAX_DRAWS = 1000  # 최종 이동량을 범위 안에 맞추기 위한 다시 뽑기 상한
+MAX_SHAPE_DRAWS = 20  # 수형 오류: 최종 결과가 기준에 미달할 때 다시 뽑기 상한
 
 KINDS = ("normal", "shape", "position", "both")
 SHAPE_OPS = ("fold", "extend")
@@ -277,7 +280,7 @@ def try_fold(pts, base, res, finger, p):
     w = fold_weight(ob)
     angles = p["angles_deg"][None, :] + p["slow_deg"] * w[:, None]
     after = _compose(pts, fold_finger(base, finger, angles, w), res, finger)
-    if (openness(after, finger) <= CLOSED_MAX).mean() < FOLD_DONE_RATIO:
+    if not _shape_done(after, finger, "fold"):
         return None
     if tip_shift(pts, after, finger) < MIN_TIP_SHIFT:
         return None
@@ -296,7 +299,7 @@ def try_extend(pts, base, res, finger, p):
     lengths = p["lengths"][None, :] * (1 + p["slow_length"])
     bends = p["side"] * p["bends_deg"][None, :] + p["slow_deg"]
     after = _compose(pts, extend_finger(base, finger, lengths, bends), res, finger)
-    if not (openness(after, finger) >= OPEN_MIN).all():
+    if not _shape_done(after, finger, "extend"):
         return None
     if tip_shift(pts, after, finger) < MIN_TIP_SHIFT:
         return None
@@ -304,6 +307,14 @@ def try_extend(pts, base, res, finger, p):
 
 
 _TRY = {"fold": try_fold, "extend": try_extend}
+
+
+def _shape_done(pts, finger, op):
+    """접힘/펴짐 완료 조건: 접기는 FOLD_DONE_RATIO 이상이 CLOSED_MAX 이하, 펴기는 모두 OPEN_MIN 이상."""
+    o = openness(pts, finger)
+    if op == "fold":
+        return (o <= CLOSED_MAX).mean() >= FOLD_DONE_RATIO
+    return (o >= OPEN_MIN).all()
 
 
 def _resampled_tip_shift(before_res, raw, hand_shape_after, k, finger):
@@ -385,6 +396,25 @@ def _rotate_hand(out, k, deg):
     _recompute_angles(out, k, vis)
 
 
+def _final_shape_ok(raw, raw_res, out, k, finger, op, rot_deg):
+    """떨림과 회전까지 넣은 최종 결과가 수형 오류 기준을 재표본화 전·후 모두 만족하는지.
+
+    손끝 이동은 최종 좌표 그대로와 공통 회전(rot_deg)을 되돌린 좌표 모두 MIN_TIP_SHIFT 이상이어야 한다.
+    손 전체 회전만으로 늘어난 이동을 손가락 변형으로 세지 않기 위함이다.
+    """
+    vis = hand_visible(raw["mask_raw"], k)
+    ok = hand_visible(raw_res["mask"], k)
+    stages = ((raw["hand_shape_raw"][vis, k], out["hand_shape_raw"][vis, k]),
+              (raw_res["hand_shape"][ok, k], resample_sequence(out)["hand_shape"][ok, k]))
+    for before, after in stages:
+        if not _shape_done(after, finger, op):
+            return False
+        unrotated = after @ _rot(np.radians(rot_deg))  # 손목 원점 기준, _rotate_hand의 역회전
+        if min(tip_shift(before, after, finger), tip_shift(before, unrotated, finger)) < MIN_TIP_SHIFT:
+            return False
+    return True
+
+
 def _random_small_shift(rng):
     """공통 흔들림 이동: 방향 균등, 크기 0 ~ JITTER_SHIFT_MAX 균등."""
     ang = rng.uniform(0.0, 2 * np.pi)
@@ -431,6 +461,8 @@ def _check_input(raw):
             raise ValueError(f"{HAND_NAMES[k]} 손: 어깨와 함께 보인 프레임이 MIN_FRAMES보다 적음")
         if resampled[:, k].sum() < MIN_RESAMPLED_POSITION:
             raise ValueError(f"{HAND_NAMES[k]} 손: 재표본화 뒤 수위 프레임이 MIN_RESAMPLED_POSITION보다 적음")
+        if position_valid(raw, k).mean() < VISIBLE_RATIO_MIN:
+            raise ValueError(f"{HAND_NAMES[k]} 손: 어깨와 함께 보인 프레임 비율이 VISIBLE_RATIO_MIN보다 낮음")
     return hands
 
 
@@ -443,6 +475,7 @@ def generate(raw, rng, kind=None, *, hand=None, finger=None, shape_op=None, dire
     hand(0/1 또는 "l"/"r"), finger(1 = 검지 ~ 4 = 소지), shape_op("fold"/"extend"),
     direction(고쳐야 할 방향 "up"/"down"/"left"/"right"): 정하면 그 값으로 고정, None이면 무작위.
     hand=None이면 대상 손을 무작위 순서로 시도하고, 모든 손이 안 될 때만 ValueError.
+    수형 오류는 최종 결과가 기준에 미달하면 다시 뽑고, MAX_SHAPE_DRAWS번 모두 미달이면 ValueError.
 
     반환: (새 raw, meta)
     meta = {kind, shape_label, position_label, hand, finger, shape_op, direction, offset}
@@ -471,32 +504,42 @@ def generate(raw, rng, kind=None, *, hand=None, finger=None, shape_op=None, dire
             raise ValueError(f"대상으로 쓸 수 없는 손: {hand}")
         hands = [k_fixed]
 
-    out = _copy_raw(raw)
     meta = {"kind": kind,
             "shape_label": "wrong" if shape_wrong else "correct",
             "position_label": "wrong" if pos_wrong else "correct",
             "hand": None, "finger": None, "shape_op": None, "direction": None, "offset": None}
 
-    target = None
-    if shape_wrong or pos_wrong:
-        for k in rng.permutation(hands):
-            k = int(k)
-            if shape_wrong:
-                try:
-                    meta["finger"], meta["shape_op"] = _apply_shape_error(out, k, rng, finger, shape_op)
-                except ValueError:
-                    continue
-            target = k
-            break
-        if target is None:
-            raise ValueError("어느 손에도 조건을 맞추는 손가락 변형이 없음")
-        meta["hand"] = HAND_NAMES[target]
+    raw_res = resample_sequence(raw) if shape_wrong else None
+    for _ in range(MAX_SHAPE_DRAWS):
+        out = _copy_raw(raw)
+        target = None
+        if shape_wrong or pos_wrong:
+            for k in rng.permutation(hands):
+                k = int(k)
+                if shape_wrong:
+                    try:
+                        meta["finger"], meta["shape_op"] = _apply_shape_error(out, k, rng, finger, shape_op)
+                    except ValueError:
+                        continue
+                target = k
+                break
+            if target is None:
+                raise ValueError("어느 손에도 조건을 맞추는 손가락 변형이 없음")
+            meta["hand"] = HAND_NAMES[target]
 
-    # 공통 흔들림 (수형 오류의 조건 검사가 모두 끝난 뒤): 손가락 떨림과 수형 회전은 손마다,
+        # 공통 흔들림: 손가락 떨림과 수형 회전은 손마다
+        rot_deg = [0.0, 0.0]
+        for k in range(2):
+            _finger_noise(out, k, rng)
+            rot_deg[k] = rng.uniform(-JITTER_ROT_DEG, JITTER_ROT_DEG)
+            _rotate_hand(out, k, rot_deg[k])
+        if not shape_wrong or _final_shape_ok(raw, raw_res, out, target, meta["finger"], meta["shape_op"],
+                                              rot_deg[target]):
+            break
+    else:
+        raise ValueError("공통 흔들림을 넣은 뒤 수형 오류 기준을 맞추는 표본을 뽑지 못함")
+
     # 수위 이동은 한 번 뽑아 두 손에 같게 (두 손의 상대 위치 유지)
-    for k in range(2):
-        _finger_noise(out, k, rng)
-        _rotate_hand(out, k, rng.uniform(-JITTER_ROT_DEG, JITTER_ROT_DEG))
     jitter = _random_small_shift(rng)
     for k in range(2):
         shift = jitter
