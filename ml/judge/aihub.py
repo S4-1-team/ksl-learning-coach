@@ -144,41 +144,55 @@ def save_npz(path, raw):
 
 
 def convert(keypoint_zips, label_zip, word_map, out_dir):
-    """word_map {word_id: aihub_id}의 영상을 npz로 저장하고 index.csv를 갱신한다."""
+    """word_map {word_id: aihub_id}의 영상을 npz로 저장하고 index.csv를 갱신한다.
+
+    반환: (저장한 영상 수, 빠진 것). 빠진 것은 zip에 없으면 "w01", 촬영자 한 명의 라벨에
+    동작 구간이 없거나 프레임이 없어 건너뛰었으면 "w01/s02".
+    """
     out_dir = Path(out_dir)
     spans = load_spans(label_zip) if label_zip else {}
     index = out_dir / "index.csv"
     cols = ["word_id", "signer_id", "take", "n_frames", "split"]
-    rows = {}
+    rows, extra = {}, []
     if index.exists():  # 촬영자 zip을 하나씩 받아 차례로 돌려도 앞 결과가 남는다
         with open(index, newline="", encoding="utf-8-sig") as f:
-            rows = {(r["word_id"], r["signer_id"], r["take"]): r for r in csv.DictReader(f)}
-    done, missing = 0, set(word_map)
+            reader = csv.DictReader(f)
+            extra = [c for c in reader.fieldnames or [] if c not in cols]  # 사람이 더한 열도 지우지 않는다
+            rows = {(r["word_id"], r["signer_id"], r["take"]): r for r in reader}
+    done, missing, skipped = 0, set(word_map), []
     for path in keypoint_zips:
         kz = KeypointZip(path, word_map.values())
         try:
             for word_id, aihub_id in word_map.items():
                 for signer in kz.signers(aihub_id):
-                    frames = kz.frames(aihub_id, signer, spans.get((aihub_id.upper(), signer)))
-                    if not frames:
-                        continue
+                    missing.discard(word_id)
                     signer_id = f"s{int(signer):02d}"
+                    span = spans.get((aihub_id.upper(), signer))
+                    if label_zip and span is None:  # 구간을 모르면 준비·마무리 동작까지 섞이므로 쓰지 않는다
+                        skipped.append(f"{word_id}/{signer_id}")
+                        continue
+                    frames = kz.frames(aihub_id, signer, span)
+                    if not frames:
+                        skipped.append(f"{word_id}/{signer_id}")
+                        continue
                     save_npz(out_dir / word_id / f"{signer_id}_1.npz", to_raw(frames))
                     old = rows.get((word_id, signer_id, "1"), {})
                     rows[word_id, signer_id, "1"] = {
+                        **{c: old.get(c, "") for c in extra},
                         "word_id": word_id, "signer_id": signer_id, "take": "1",
                         "n_frames": len(frames), "split": old.get("split", ""),  # 분할은 평가 담당이 채운다
                     }
                     done += 1
-                    missing.discard(word_id)
         finally:
             kz.close()
     out_dir.mkdir(parents=True, exist_ok=True)
-    with open(index, "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, cols)
+    tmp = index.with_suffix(".tmp")  # 쓰다가 멈춰도 원래 index.csv가 남도록 다 쓴 뒤에 바꾼다
+    with open(tmp, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, cols + extra, restval="", extrasaction="ignore")
         w.writeheader()
         w.writerows(rows[k] for k in sorted(rows))
-    return done, sorted(missing)
+    tmp.replace(index)
+    return done, sorted(missing) + skipped
 
 
 def load_word_map(path):
@@ -196,7 +210,7 @@ def main(argv=None):
     done, missing = convert(a.keypoints, a.labels, load_word_map(a.map), a.out)
     print(f"영상 {done}개 저장: {a.out}")
     if missing:
-        print("zip에 없는 단어:", ", ".join(missing))
+        print("빠진 것 (단어만 = zip에 없음, 단어/촬영자 = 동작 구간 없음):", ", ".join(missing))
 
 
 if __name__ == "__main__":
