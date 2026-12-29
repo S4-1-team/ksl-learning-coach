@@ -38,13 +38,15 @@ def samples():
 
 
 def write(samples, out, split=None):
+    """split: {촬영자: 분할} 또는 {(단어, 촬영자): 분할}. 없으면 빈칸."""
+    split = split or {}
     out.mkdir(parents=True, exist_ok=True)
     with open(out / "index.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(["word_id", "signer_id", "take", "n_frames", "split"])
         for s in samples:
             save_npz(out / s["word"] / f"{s['signer']}_1.npz", s["raw"])
-            w.writerow([s["word"], s["signer"], 1, 30, (split or {}).get(s["signer"], "")])
+            w.writerow([s["word"], s["signer"], 1, 30, split.get((s["word"], s["signer"]), split.get(s["signer"], ""))])
 
 
 def test_pairs_use_same_word_and_other_signer(samples):
@@ -116,6 +118,30 @@ def test_unusable_pairs_are_reported_not_counted(samples):
 def test_test_signers_are_not_used(samples, tmp_path):
     write(samples, tmp_path, {"s01": "train", "s02": "train", "s03": "val", "s04": "test"})
     assert {s["signer"] for s in fit.load_samples(tmp_path)} == {"s01", "s02", "s03"}
+
+
+def test_signer_with_any_test_row_is_left_out(samples, tmp_path):
+    split = {"s01": "train", "s02": "train", "s03": "val", "s04": "test", ("w03", "s04"): "train"}
+    write(samples, tmp_path, split)
+    assert {s["signer"] for s in fit.load_samples(tmp_path)} == {"s01", "s02", "s03"}
+
+
+def test_partly_empty_split_is_an_error(samples, tmp_path, capsys):
+    # 나눈 뒤에 w03을 더 변환하면 새 행의 split이 비어 있다
+    write(samples, tmp_path, {"s01": "train", "s02": "train", "s03": "val", "s04": "test",
+                              **{("w03", s): "" for s in ("s01", "s02", "s03", "s04")}})
+    with pytest.raises(ValueError, match="split.py"):
+        fit.load_samples(tmp_path)
+    words = tmp_path / "words.json"
+    words.write_text(json.dumps(WORDS, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(SystemExit):
+        fit.main(["--data", str(tmp_path), "--words", str(words)])
+    assert "split.py" in capsys.readouterr().err
+
+
+def test_all_empty_split_uses_everyone(samples, tmp_path):
+    write(samples, tmp_path)
+    assert len(fit.load_samples(tmp_path)) == len(samples)
 
 
 def test_command_line(samples, tmp_path):
