@@ -8,10 +8,10 @@ import pytest
 import model_b.dataset as dataset_module
 from judge.aihub import save_npz
 from judge.baseline_a import MIN_FRAMES
-from judge.preprocess import preprocess_sequence, resample_sequence
-from model_b.dataset import build_dataset, format_report, load_index, main, position_distance
-from synth import H, W, make_sign
-from synthesis.generate import KINDS
+from judge.preprocess import HAND_SIZE_PAIRS, preprocess_sequence, resample_sequence
+from model_b.dataset import build_dataset, format_report, load_index, main, position_distance, visible_tip_shift
+from synth import H, W, make_hand, make_sign
+from synthesis.generate import KINDS, MIN_RESAMPLED_POSITION, MIN_TIP_SHIFT, generate
 
 SIGNERS = {"s01": "train", "s02": "train", "s03": "val", "s04": "test"}
 LABELS = {"normal": ("correct", "correct"), "shape": ("wrong", "correct"),
@@ -149,9 +149,9 @@ def test_no_other_train_signer_is_reported(tmp_path):
     assert "w01 (train): 1" in format_report(samples, report)
 
 
-def hide(frames, part, keep):
-    """앞의 keep 프레임만 남기고 손("hand") 또는 왼쪽 어깨("shoulder")를 안 보이게."""
-    for f in frames[keep:]:
+def hide(frames, part, keep=0, until=None):
+    """keep번~until번 앞까지의 프레임에서 손("hand") 또는 왼쪽 어깨("shoulder")를 안 보이게."""
+    for f in frames[keep:until]:
         if part == "hand":
             f["hands"] = []
         else:
@@ -174,20 +174,155 @@ def test_unfit_ref_is_never_paired(tmp_path, bad):
     samples, report = build_dataset(root, seed=0, repeats=5)
     assert {s["user_signer"] for s in samples} == {"s03", "s04"}
     assert {s["ref_signer"] for s in samples} == {"s01"}
-    # s01은 남은 시범이 s02뿐. s02는 손이 없거나 s01과 다르면 맞는 시범이 없고, 어깨만 안 보이면 합성에서 빠진다
-    both_out = bad in ("no_hand", "other_hand")
-    assert report["unfit_ref"] == {("w01", "train"): 2 if both_out else 1}
-    assert report["skipped"] == ({} if both_out else {("w01", k): 5 for k in KINDS})
-    assert not report["no_ref"]
-    assert f"맞는 시범이 없어 빠진 영상 {2 if both_out else 1}개" in format_report(samples, report)
+    # s01에게 남은 시범은 s02뿐이고, s02는 사용자로서도 s01과 비교할 수 없다
+    assert report["unfit_ref"] == {("w01", "train"): 2}
+    assert not report["no_ref"] and not report["skipped"]
+    assert "맞는 시범이 없어 빠진 영상 2개" in format_report(samples, report)
 
 
-def test_ref_with_min_position_frames_is_used(tmp_path):
+@pytest.mark.parametrize("n,used", [(MIN_FRAMES - 1, False), (MIN_FRAMES, True)])
+def test_ref_needs_min_original_frames(tmp_path, n, used):
+    # 짧은 영상은 재표본화하면 32프레임이 모두 유효해 보이므로 원래 프레임 수도 본다
     root = write_data(tmp_path, words=("w01",))
-    save_npz(root / "w01" / "s02_1.npz", preprocess_sequence(hide(make_sign(), "shoulder", MIN_FRAMES), W, H))
+    save_npz(root / "w01" / "s02_1.npz", preprocess_sequence(make_sign(n=n), W, H))
     samples, report = build_dataset(root, seed=0)
-    assert {s["ref_signer"] for s in samples if s["user_signer"] == "s01"} == {"s02"}
-    assert not report["unfit_ref"]
+    assert {s["ref_signer"] for s in samples if s["user_signer"] == "s01"} == ({"s02"} if used else set())
+    assert report["unfit_ref"] == ({} if used else {("w01", "train"): 1})
+
+
+def pair_data(root, ref_frames, user_frames):
+    """train 시범(s01) 하나와 val 사용자(s03) 하나. 32프레임이면 재표본화해도 프레임이 그대로다."""
+    root = write_data(root, words=("w01",), signers={"s01": "train", "s03": "val"})
+    for signer, frames in (("s01", ref_frames), ("s03", user_frames)):
+        save_npz(root / "w01" / f"{signer}_1.npz", preprocess_sequence(frames, W, H))
+    return root
+
+
+@pytest.mark.parametrize("part", ["shoulder", "hand"])
+def test_halves_that_do_not_overlap_are_never_paired(tmp_path, part):
+    root = pair_data(tmp_path, hide(make_sign(n=32), part, 16), hide(make_sign(n=32), part, 0, 16))
+    samples, report = build_dataset(root, seed=0, repeats=3)
+    assert samples == []
+    assert report["unfit_ref"] == {("w01", "val"): 1} and report["no_ref"] == {("w01", "train"): 1}
+
+
+@pytest.mark.parametrize("part", ["shoulder", "hand"])
+@pytest.mark.parametrize("overlap", [MIN_RESAMPLED_POSITION - 1, MIN_RESAMPLED_POSITION])
+def test_overlap_boundary_is_same_for_all_kinds(tmp_path, part, overlap):
+    # 시범은 앞 24프레임, 사용자는 뒤쪽만 보여 overlap 프레임이 겹친다
+    root = pair_data(tmp_path, hide(make_sign(n=32), part, 24), hide(make_sign(n=32), part, 0, 24 - overlap))
+    samples, report = build_dataset(root, seed=0)
+    if overlap < MIN_RESAMPLED_POSITION:
+        assert samples == [] and report["unfit_ref"] == {("w01", "val"): 1}
+    else:
+        assert [s["kind"] for s in samples] == list(KINDS) and not report["unfit_ref"]
+
+
+def finger_change(before, after):
+    """검지~소지 중 가장 많이 움직인 손끝의 평균 이동 (손 크기 배수, 공통 회전 제외). 구현과 따로 계산한다.
+
+    before, after: (F, 21, 2). 회전은 합성이 바꾸지 않는 첫 관절들로 구한다.
+    """
+    palm = [5, 9, 13, 17]
+    u, _, vt = np.linalg.svd(after[:, palm].reshape(-1, 2).T @ before[:, palm].reshape(-1, 2))
+    back = after @ (u @ vt)
+    size = np.max([np.linalg.norm(before[:, i] - before[:, j], axis=1) for i, j in HAND_SIZE_PAIRS], axis=0)
+    return max((np.linalg.norm(back[:, t] - before[:, t], axis=1) / size).mean() for t in (8, 12, 16, 20))
+
+
+def original_shape(root, s):
+    with np.load(root / s["word_id"] / f"{s['user_signer']}_{s['user_take']}.npz") as d:
+        return d["hand_shape"][:, 1]
+
+
+def test_shape_error_really_changes_a_finger(tmp_path):
+    root = write_data(tmp_path)
+    samples, _ = build_dataset(root, seed=0, repeats=3)
+    assert Counter(s["kind"] for s in samples) == {k: 24 for k in KINDS}
+    for s in samples:
+        change = finger_change(original_shape(root, s), s["user"]["hand_shape"][:, 1])
+        assert (change >= MIN_TIP_SHIFT - 1e-5) == (s["shape_label"] == "wrong"), (s["kind"], change)
+
+
+def test_label_without_finger_change_is_rejected(tmp_path, monkeypatch):
+    def only_label(raw, rng, kind):
+        out, meta = generate(raw, rng, {"shape": "normal", "both": "position"}.get(kind, kind), hand=1)
+        if kind in ("shape", "both"):
+            meta.update(kind=kind, shape_label="wrong", hand="r", finger=1, shape_op="fold")
+        return out, meta
+
+    monkeypatch.setattr(dataset_module, "generate", only_label)
+    samples, report = build_dataset(write_data(tmp_path, words=("w01",)), seed=0)
+    assert {s["kind"] for s in samples} == {"normal", "position"}
+    assert report["shape_hidden"] == {("w01", "shape"): 4, ("w01", "both"): 4}
+
+
+def test_common_rotation_is_not_counted_as_finger_change():
+    original = resample_sequence(fake_raw("s01"))
+    c, r = np.cos(np.radians(20)), np.sin(np.radians(20))
+    turned = {**original, "hand_shape": original["hand_shape"] @ np.array([[c, r], [-r, c]])}
+    assert visible_tip_shift(original, turned, original, 1, 1) == pytest.approx(0, abs=1e-9)
+    turned["hand_shape"][:16, 1, 8] += 1.0  # 앞 절반에서만 검지 끝을 옮김
+    late = {**original, "mask": original["mask"].copy()}
+    late["mask"][:16] = 0
+    assert visible_tip_shift(original, turned, original, 1, 1) > 0.5
+    assert visible_tip_shift(original, turned, late, 1, 1) == pytest.approx(0, abs=1e-9)
+
+
+def index_folds_halfway():
+    """앞 16프레임은 검지를 펴고 뒤 16프레임은 접은 동작. 나머지 손가락은 반쯤 굽혀 변형 후보가 거의 없다."""
+    frames = make_sign(n=32)
+    for i, f in enumerate(frames):
+        wrist = f["hands"][0]["points"][0][:2]
+        points = make_hand(wrist, bend=HALF_BENT)
+        points[5:9] = make_hand(wrist, bend=0.0 if i < 16 else 0.7)[5:9]
+        f["hands"][0]["points"] = points
+    return frames
+
+
+def test_shape_error_stays_where_ref_is_visible(tmp_path, monkeypatch):
+    root = pair_data(tmp_path, hide(index_folds_halfway(), "hand", 0, 16), index_folds_halfway())
+    samples, report = build_dataset(root, seed=0, repeats=20)
+    wrong = [s for s in samples if s["shape_label"] == "wrong"]
+    assert len(wrong) + sum(report["shape_hidden"].values()) + sum(report["skipped"].values()) == 40
+    assert {s["kind"] for s in wrong} == {"shape", "both"} and len(wrong) >= 30
+    for s in wrong:
+        assert not s["ref"]["mask"][:16, 21].any()
+        assert finger_change(original_shape(root, s)[16:], s["user"]["hand_shape"][16:, 1]) >= MIN_TIP_SHIFT - 1e-5
+    # 한 번만 뽑으면 안 보이는 앞 구간만 바뀐 표본이 나온다 = 위 검사가 다시 뽑기를 실제로 거친다
+    monkeypatch.setattr(dataset_module, "MAX_DRAWS", 1)
+    samples, report = build_dataset(root, seed=0, repeats=20)
+    lost = sum(report["shape_hidden"].values())
+    assert lost > 0
+    assert f"드러나지 않아 빠진 표본 {lost}개" in format_report(samples, report)
+
+
+@pytest.mark.parametrize("name", ["hand_shape_raw", "hand_angle_raw", "position_raw"])
+@pytest.mark.parametrize("value", [np.nan, np.inf])
+def test_non_finite_ref_is_error_with_file_name(tmp_path, name, value):
+    root = write_data(tmp_path, words=("w01",))
+    raw = fake_raw("s02")
+    raw[name][3, 1] = value
+    save_npz(root / "w01" / "s02_1.npz", raw)
+    with pytest.raises(ValueError, match=rf"s02_1\.npz.*{name}"):
+        build_dataset(root)
+
+
+def test_nan_hand_score_and_hidden_hand_are_fine(tmp_path):
+    root = write_data(tmp_path, words=("w01",))
+    raw = fake_raw("s02")
+    raw["hand_score_raw"][:] = np.nan
+    raw["hand_shape_raw"][:, 0] = np.nan  # 왼손은 안 보인다
+    save_npz(root / "w01" / "s02_1.npz", raw)
+    samples, _ = build_dataset(root)
+    assert len(samples) == 16 and any(s["ref_signer"] == "s02" for s in samples)
+    assert all(np.isfinite(v).all() for s in samples for side in ("user", "ref") for v in s[side].values())
+
+
+def test_repeated_index_row_is_error(tmp_path):
+    write_index(tmp_path, [["w01", "s01", 1, 30, "train"], ["w01", "s01", 2, 30, "train"], ["w01", "s01", " 1", 31, "train"]])
+    with pytest.raises(ValueError, match="w01/s01/1$"):
+        load_index(tmp_path)
 
 
 def low_user_data(root):
@@ -217,7 +352,7 @@ def test_position_error_is_farther_than_original(tmp_path):
 def test_position_error_never_farther_is_skipped_and_counted(tmp_path, monkeypatch):
     root = low_user_data(tmp_path)
     # 한 번만 뽑으면 시범에 가까워지는 표본이 있다 = 위 테스트가 다시 뽑기를 실제로 거친다
-    monkeypatch.setattr(dataset_module, "MAX_POSITION_DRAWS", 1)
+    monkeypatch.setattr(dataset_module, "MAX_DRAWS", 1)
     samples, report = build_dataset(root, seed=0, repeats=40)
     lost = report["not_farther"]
     assert set(lost) == {("w01", "position"), ("w01", "both")}
