@@ -119,6 +119,7 @@ def run(data_dir, tags, seeds=SEEDS, final=False, **fit_options):
             target = [s for s in samples if s["split"] == split]
             if split == "val":
                 training = [s for s in samples if s["split"] == "train"]
+                run["stopping_count"] = len(target)  # A가 거리를 못 재는 표본도 들어간다
                 for mode in MODES:
                     model, info = train.fit(training, target, mode, seed=seed, **fit_options)
                     run["models"][mode] = model
@@ -169,6 +170,7 @@ def print_report(result):
     print("A는 이진 판정, A_service는 애매한 경우 보류. -는 분모가 없는 지표.")
     runs = result["runs"]
     for run in runs:
+        print(f"seed={run['seed']} 멈출 시점 선택에 쓴 합성 val 표본 {run['stopping_count']}개")
         for mode, info in run["training"].items():
             print(f"seed={run['seed']} {mode} {train.format_training(info)}")
     for split in ("val", "test"):

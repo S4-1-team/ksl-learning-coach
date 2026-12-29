@@ -7,6 +7,7 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from eval import compare  # noqa: E402
+from eval.metrics import compute_metrics  # noqa: E402
 from judge import baseline_a, fit  # noqa: E402
 from judge.aihub import save_npz  # noqa: E402
 from judge.preprocess import preprocess_sequence, resample_sequence  # noqa: E402
@@ -202,7 +203,7 @@ def test_thresholds_are_train_only_and_final_is_additive(videos, monkeypatch, ca
             assert after["test", source]["count"] > 0
 
 
-def test_synthetic_evaluation_uses_only_its_own_split(videos, monkeypatch):
+def test_evaluation_uses_only_its_own_split(videos, monkeypatch):
     fits, evaluated = [], []
     fit_model, evaluate = train.fit, compare.evaluate
 
@@ -211,7 +212,7 @@ def test_synthetic_evaluation_uses_only_its_own_split(videos, monkeypatch):
         return fit_model(training, val, mode, **options)
 
     def watch_evaluate(samples, thresholds, models, *, synthetic):
-        evaluated.append((synthetic, [s["user_signer"] for s in samples]))
+        evaluated.append((synthetic, {s["user_signer"] for s in samples}, {s["ref_signer"] for s in samples}))
         return evaluate(samples, thresholds, models, synthetic=synthetic)
 
     monkeypatch.setattr(train, "fit", watch_fit)
@@ -220,5 +221,110 @@ def test_synthetic_evaluation_uses_only_its_own_split(videos, monkeypatch):
     # 학습은 train(s01, s02)으로, 멈출 시점은 val(s03)로만 정한다
     assert fits == [({"s01", "s02"}, {"s03"})] * 4
     # 시드마다 val을 모두 평가한 뒤 test를 평가한다. 다른 split의 표본이 하나라도 섞이면 안 된다
-    signers = [set(users) for synthetic, users in evaluated if synthetic]
-    assert signers == [{"s03"}, {"s03"}, {"s04"}, {"s04"}]
+    # 합성과 실제 영상 모두 사용자는 그 split의 촬영자, 시범은 train 촬영자뿐이다
+    for kind in (True, False):
+        assert [users for synthetic, users, _ in evaluated if synthetic is kind] == [{"s03"}] * 2 + [{"s04"}] * 2
+    for synthetic, _, refs in evaluated:  # 합성은 영상마다 시범 하나를 뽑으므로 한 명만 나올 수도 있다
+        assert refs <= {"s01", "s02"} if synthetic else refs == {"s01", "s02"}
+
+
+def test_model_b_gets_every_sample_in_the_same_order_as_a(monkeypatch):
+    # 한 번에 256개씩 나눠 예측하므로 여러 묶음에 걸치게 한다
+    n = 600
+    rng = np.random.default_rng(0)
+    samples = [{"id": i, "shape_label": rng.choice(["correct", "wrong"]).item(),
+                "position_label": rng.choice(["correct", "wrong"]).item(),
+                "distance": {"shape": 2 * rng.random(), "position": 2 * rng.random()}} for i in range(n)]
+    ids = {id(s["distance"]): s["id"] for s in samples}
+    seen_a, seen_b = [], {mode: [] for mode in compare.MODES}
+    verdicts = fit.verdicts
+
+    def watch_verdicts(distance, thresholds, *, hold_uncertain=True):
+        if not hold_uncertain:
+            seen_a.append(ids[id(distance)])
+        return verdicts(distance, thresholds, hold_uncertain=hold_uncertain)
+
+    def predict(model, batch, mode):  # A와 같은 규칙으로 답하므로 순서가 같으면 지표도 같다
+        seen_b[mode] += [s["id"] for s in batch]
+        return {e: ["wrong" if s["distance"][e] > 1 else "correct" for s in batch] for e in train.ELEMENTS}
+
+    monkeypatch.setattr(fit, "verdicts", watch_verdicts)
+    monkeypatch.setattr(train, "predict", predict)
+    results = compare.evaluate(samples, {"shape": 1, "position": 1}, dict.fromkeys(compare.MODES), synthetic=False)
+    assert seen_a == list(range(n))
+    for mode in compare.MODES:
+        assert seen_b[mode] == seen_a
+        for e in train.ELEMENTS:
+            assert results["all", e, mode] == results["all", e, "A"]
+            assert results["all", e, mode]["hold_rate"]["denominator"] == n
+
+
+def test_report_prints_averages_and_balanced_accuracy(capsys):
+    def metrics(detected, missed, alarms, passed, held=0):
+        counts = (("wrong", "wrong", detected), ("wrong", "correct", missed), ("correct", "wrong", alarms),
+                  ("correct", "correct", passed), ("correct", "hold", held))
+        pairs = [(truth, verdict) for truth, verdict, k in counts for _ in range(k)]
+        return compute_metrics(*zip(*pairs))
+
+    key = ("all", "shape", "diff")
+    runs = [{"seed": seed, "training": {}, "stopping_count": stopping,
+             ("val", "real"): {"count": 1, "skipped": {}, "metrics": {key: m}}}
+            for seed, stopping, m in ((3, 21, metrics(1, 3, 1, 9)),
+                                      (5, 34, metrics(2, 0, 2, 3, held=1)),
+                                      (8, 55, metrics(0, 0, 1, 3)))]  # 오류 표본이 없는 시드
+    compare.print_report({"thresholds": {"shape": 1, "position": 1}, "calibration_skipped": 0, "runs": runs})
+    lines = capsys.readouterr().out.splitlines()
+    assert [x for x in lines if "멈출 시점" in x] == [
+        f"seed={seed} 멈출 시점 선택에 쓴 합성 val 표본 {k}개" for seed, k in ((3, 21), (5, 34), (8, 55))]
+    start = lines.index("  all 수형 diff")
+    assert lines[start + 1:] == [
+        "    seed=3 검출률 25.00% (1/4), 오경보율 10.00% (1/10), 균형 정확도 57.50% ((9/10 + 1/4) / 2), 보류율 0.00% (0/14)",
+        "    seed=5 검출률 100.00% (2/2), 오경보율 40.00% (2/5), 균형 정확도 80.00% ((3/5 + 2/2) / 2), 보류율 12.50% (1/8)",
+        "    seed=8 검출률 - (0/0), 오경보율 25.00% (1/4), 균형 정확도 -, 보류율 0.00% (0/4)",
+        "    평균 검출률 62.50% (2/3 시드), 오경보율 25.00% (3/3 시드), 균형 정확도 68.75% (2/3 시드), 보류율 4.17% (3/3 시드)",
+    ]
+
+
+def test_modes_are_not_swapped_and_stopping_count_keeps_unmeasured_samples(videos, monkeypatch, capsys):
+    # 학습 대신 입력 방식의 이름을 모델로 쓴다. diff는 모두 맞히고 user_only는 모두 틀린다
+    flip = {"correct": "wrong", "wrong": "correct"}
+    epochs = {"diff": 11, "user_only": 22}
+    fitted = []
+
+    def fake_fit(training, val, mode, **options):
+        fitted.append(len(val))
+        return mode, {"epoch": epochs[mode], "val_loss": 0.5, "stopped": epochs[mode], "hit_max": False}
+
+    def predict(model, batch, mode):
+        assert model == mode
+        truth = {e: [s.get(f"{e}_label", "correct") for s in batch] for e in train.ELEMENTS}
+        return truth if mode == "diff" else {e: [flip[v] for v in truth[e]] for e in train.ELEMENTS}
+
+    measure = fit.compare
+
+    def unmeasured(user, ref):  # val 촬영자의 w01은 A가 거리를 못 잰다
+        if (user["signer"], user["word"]) == ("s03", "w01"):
+            return {"distance": None, "reason": "LOW_QUALITY"}
+        return measure(user, ref)
+
+    monkeypatch.setattr(train, "fit", fake_fit)
+    monkeypatch.setattr(train, "predict", predict)
+    monkeypatch.setattr(fit, "compare", unmeasured)
+    result = compare.run(videos, TAGS, seeds=(0,))
+    run = result["runs"][0]
+    group = run["val", "synthetic"]
+    assert group["skipped"]["LOW_QUALITY"] == 4  # 네 종류
+    assert fitted == [run["stopping_count"]] * 2 and run["stopping_count"] == group["count"] + 4
+    compare.print_report(result)
+    lines = capsys.readouterr().out.splitlines()
+    assert f"seed=0 멈출 시점 선택에 쓴 합성 val 표본 {run['stopping_count']}개" in lines
+    for mode, score in (("diff", 1), ("user_only", 0)):
+        assert any(x.startswith(f"seed=0 {mode} {epochs[mode]}번째 에폭에서 끝남") for x in lines)
+        for source in ("synthetic", "real"):
+            for e in train.ELEMENTS:
+                m = run["val", source]["metrics"]["all", e, mode]
+                assert m["detection_rate"]["value"] == score and m["false_alarm_rate"]["value"] == 1 - score
+        for e in train.ELEMENTS:
+            at = [i for i, x in enumerate(lines) if x == f"  all {train.ELEMENT_NAMES[e]} {mode}"]
+            assert len(at) == 2  # synthetic, real
+            assert all(f"검출률 {score:.2%}" in lines[i + 1] and f"균형 정확도 {score:.2%}" in lines[i + 1] for i in at)
