@@ -18,6 +18,7 @@
 | `policy/recommend.py` | 추천 정책 P1~P3 (형식: `docs/test-format.md`) | 이승혜 |
 | `synthesis/generate.py` | 오류 합성 생성기 (수형·수위 오류 표본) | 최민기 |
 | `model_b/dataset.py` | 모델 B 학습 데이터 (사용자·시범 쌍, 실행 방법은 파일 맨 위) | 최민기 |
+| `model_b/inputs.py`, `model.py`, `train.py` | 모델 B 입력 방식, 1D-CNN, 학습·평가 (실행 방법은 `train.py` 맨 위) | 최민기 |
 | `policy/simulate.py` | 정책 시뮬레이터 (가상 학습자로 P1~P3 비교) | 이승혜 |
 | `tests/` | 테스트. `synth.py`는 AI Hub 데이터 없이 시험하는 가짜 키포인트 | |
 
@@ -28,6 +29,13 @@ Python 3.10 이상
 ```bash
 pip install -r ml/requirements.txt
 python -m pytest ml/tests
+```
+
+모델 B 학습에는 PyTorch가 더 필요합니다. 없으면 `tests/test_model_train.py`만 건너뜁니다.
+
+```bash
+pip install -r ml/requirements-train.txt
+python ml/model_b/train.py --data data/processed --seed 0
 ```
 
 정책 시뮬레이터 (단어 목록이 없으면 가짜 단어 50개로 돈다):

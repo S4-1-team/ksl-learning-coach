@@ -1,0 +1,3 @@
+# 모델 B 학습용 (판정 서버와 나머지 테스트에는 필요 없음)
+-r requirements.txt
+torch>=2.2
