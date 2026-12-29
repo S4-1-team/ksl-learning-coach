@@ -44,6 +44,7 @@ export default function CaptureView({ wordId, disabled = false, onCaptured, onRe
   const [recording, setRecording] = useState(false)
   const [countdown, setCountdown] = useState(0) // 남은 초. 0이면 카운트다운 아님
   const [framing, setFraming] = useState('') // 촬영 전 자리 안내
+  const [hasRecorded, setHasRecorded] = useState(false) // 한 번이라도 촬영했는지 (환경 문구는 첫 촬영 전에만)
   const [request, setRequest] = useState(null) // 마지막 촬영 { wordId, capture }
 
   useEffect(() => {
@@ -165,7 +166,7 @@ export default function CaptureView({ wordId, disabled = false, onCaptured, onRe
 
         const rec = recRef.current
         // 촬영 중이 아닐 때만 자리 안내를 갱신한다 (같은 문장이면 React가 다시 그리지 않음)
-        if (!rec.active) setFraming(framingHint(poseResult?.landmarks?.[0]))
+        if (!rec.active) setFraming(framingHint(poseResult?.landmarks?.[0], video.videoWidth / video.videoHeight))
         if (rec.active) {
           const t = now - rec.startAt
           // 최대 길이를 넘은 프레임은 넣지 않고 바로 끝낸다
@@ -257,6 +258,7 @@ export default function CaptureView({ wordId, disabled = false, onCaptured, onRe
     // 실제 촬영이 시작될 때 이전 촬영과 결과를 지운다
     setRequest(null)
     setNotice('')
+    setHasRecorded(true)
     onRecordingStartRef.current?.()
     // 영상 프레임이 멈춰도 최대 길이에서 끝나도록 타이머를 따로 둔다
     const timer = setTimeout(() => recRef.current.finish?.(), MAX_MS)
@@ -332,7 +334,7 @@ export default function CaptureView({ wordId, disabled = false, onCaptured, onRe
 
       {notice && <p className="notice">{notice}</p>}
 
-      {!request && (
+      {!hasRecorded && (
         <p className="tips">
           어깨와 팔꿈치가 다 나오게 앉고, 손을 올렸을 때 손끝까지 화면 안에 들어오게 해 주세요. 창문을 등지지 말고 밝은
           곳에서 촬영해 주세요. 촬영 시작을 누르면 {COUNTDOWN_S}초 뒤에 촬영이 시작돼요.

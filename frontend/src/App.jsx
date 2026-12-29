@@ -116,8 +116,11 @@ export default function App() {
           <p>{errorText(judge.error)}</p>
           <p className="muted">오류 코드: {judge.error?.code ?? '알 수 없음'}</p>
           <div className="controls">
-            <button onClick={() => sendJudge(judge.captured)}>다시 보내기</button>
-            <button className="secondary" onClick={() => setJudge({ status: 'idle' })}>
+            {/* 카운트다운·촬영 중에 보내면 이전 요청이 새 촬영 결과와 섞이므로 잠근다 */}
+            <button onClick={() => sendJudge(judge.captured)} disabled={recording}>
+              다시 보내기
+            </button>
+            <button className="secondary" onClick={() => setJudge({ status: 'idle' })} disabled={recording}>
               닫기
             </button>
           </div>
@@ -129,6 +132,7 @@ export default function App() {
           result={judge.result}
           elapsedMs={judge.elapsedMs}
           nextWord={nextWord}
+          disabled={recording}
           onRetry={retry}
           onNext={() => changeWord(nextWord.id)}
         />
