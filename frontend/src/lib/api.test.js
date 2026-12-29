@@ -42,3 +42,20 @@ test('서버가 꺼져서 프록시가 본문 없는 5xx를 주면 SERVER_UNREAC
 test('200인데 JSON이 아니면 INVALID_RESPONSE', async () => {
   await assert.rejects(requestJson('/api/v1/words', undefined, reply(200)), { code: 'INVALID_RESPONSE' })
 })
+
+test('서버가 제한 시간 안에 응답하지 않으면 TIMEOUT', async () => {
+  // signal이 끊길 때까지 응답하지 않는 가짜 fetch
+  const hang = (path, options) =>
+    new Promise((_, reject) => {
+      options.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+    })
+  const started = Date.now()
+  await assert.rejects(requestJson('/api/v1/judge', { method: 'POST' }, hang, 30), { code: 'TIMEOUT', status: 0 })
+  assert.ok(Date.now() - started < 1000)
+})
+
+test('응답이 오면 제한 시간 타이머는 정리됨 (요청이 끝난 뒤 오류 없음)', async () => {
+  const body = await requestJson('/api/v1/words', undefined, reply(200, { words: [] }), 30)
+  assert.deepEqual(body, { words: [] })
+  await new Promise((r) => setTimeout(r, 50))
+})

@@ -75,6 +75,7 @@ test('가짜 응답 전부 문장으로 바뀜 (빈 문장 없음)', () => {
 test('오류 코드 → 문장, 모르는 코드는 기본 문장', () => {
   assert.match(errorText({ code: 'NETWORK_ERROR' }), /서버에 연결하지 못했어요/)
   assert.match(errorText({ code: 'WORD_NOT_FOUND' }), /단어/)
+  assert.match(errorText({ code: 'TIMEOUT' }), /응답하지 않아요/)
   assert.ok(errorText({ code: 'SOMETHING' }))
   assert.ok(errorText(undefined))
 })

@@ -93,6 +93,39 @@ h1 {
   font-size: 0.85rem;
 }
 
+.countdown {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  color: #fff;
+  font-size: 6rem;
+  font-weight: 700;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.6);
+  background: rgba(0, 0, 0, 0.25);
+}
+
+.framing {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  margin: 0;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.65);
+  color: #fde68a;
+  font-size: 0.9rem;
+  white-space: nowrap;
+}
+
+.tips {
+  margin: 12px 0 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
 .controls {
   display: flex;
   flex-wrap: wrap;
@@ -290,7 +323,6 @@ button:disabled {
   color: var(--danger);
 }
 
-.score,
 .result-meta {
   color: var(--muted);
   font-size: 0.85rem;

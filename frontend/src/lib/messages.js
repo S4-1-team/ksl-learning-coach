@@ -66,13 +66,11 @@ export function describeResult(res) {
       verdict: res.shape.verdict,
       label: VERDICT_LABEL[res.shape.verdict] ?? res.shape.verdict,
       text: itemText(res.shape.verdict, shapeText(res.shape, holdReason)),
-      score: res.shape.score,
     },
     position: {
       verdict: res.position.verdict,
       label: VERDICT_LABEL[res.position.verdict] ?? res.position.verdict,
       text: itemText(res.position.verdict, positionText(res.position, holdReason)),
-      score: res.position.score,
       arrow: res.position.verdict === 'wrong' ? (DIRECTION[res.position.direction]?.arrow ?? null) : null,
     },
   }
@@ -81,6 +79,7 @@ export function describeResult(res) {
 // API 오류(api.js의 ApiError) → 화면 문장
 const ERROR_MESSAGE = {
   NETWORK_ERROR: '서버에 연결하지 못했어요. 서버가 켜져 있는지 확인하고 다시 시도해 주세요.',
+  TIMEOUT: '서버가 응답하지 않아요. 잠시 뒤 다시 보내 주세요.',
   SERVER_UNREACHABLE: '서버에 연결하지 못했어요. 서버가 켜져 있는지 확인하고 다시 시도해 주세요.',
   INVALID_FRAMES: '촬영 데이터를 보내지 못했어요. 다시 촬영해 주세요.',
   INVALID_REQUEST: '촬영 데이터를 보내지 못했어요. 다시 촬영해 주세요.',
