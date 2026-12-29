@@ -5,7 +5,8 @@ import zipfile
 import numpy as np
 import pytest
 
-from judge.aihub import KeypointZip, convert, convert_frame, load_spans, load_word_map, main, to_raw
+from judge.aihub import (EXCLUDE_FILE, KeypointZip, convert, convert_frame, load_exclude, load_spans, load_word_map,
+                         main, to_raw)
 from judge.baseline_a import active_hands, judge
 from judge.preprocess import N_HAND
 from synth import make_hand
@@ -169,3 +170,41 @@ def test_cli(zips, tmp_path, capsys):
     assert load_word_map(m) == {"w01": "WORD0001"}
     main(["--keypoints", str(zips[0]), "--labels", str(zips[1]), "--map", str(m), "--out", str(tmp_path / "o")])
     assert "영상 2개" in capsys.readouterr().out
+
+
+def test_signer_without_label_span_is_skipped(zips, tmp_path):
+    label = tmp_path / "no_span.zip"
+    with zipfile.ZipFile(label, "w") as m:
+        for signer, segs in (("01", [{"start": 0.5, "end": 1.49}]), ("02", [])):
+            m.writestr(f"NIA_SL_WORD0001_REAL{signer}_F_morpheme.json", json.dumps({"data": segs}))
+    out = tmp_path / "processed"
+    done, missing = convert([zips[0]], label, {"w01": "WORD0001"}, out)
+    assert done == 1 and missing == ["w01/s02"]
+    assert not (out / "w01" / "s02_1.npz").exists()
+
+
+def test_extra_index_columns_survive(zips, tmp_path):
+    out = tmp_path / "processed"
+    convert([zips[0]], zips[1], {"w01": "WORD0001", "w02": "WORD0002"}, out)
+    lines = (out / "index.csv").read_text(encoding="utf-8").splitlines()
+    (out / "index.csv").write_text("\n".join([lines[0] + ",memo"] + [r + ",확인함" for r in lines[1:]]) + "\n", encoding="utf-8")
+    convert([zips[0]], zips[1], {"w01": "WORD0001"}, out)
+    with open(out / "index.csv", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == 4 and all(r["memo"] == "확인함" for r in rows)
+    assert not (out / "index.tmp").exists()
+
+
+def test_excluded_video_is_not_saved_and_old_one_is_removed(zips, tmp_path):
+    out, words = tmp_path / "processed", {"w01": "WORD0001"}
+    convert([zips[0]], zips[1], words, out)
+    assert (out / "w01" / "s02_1.npz").exists()
+    done, missing = convert([zips[0]], zips[1], words, out, {("w01", "s02")})
+    assert done == 1 and missing == []
+    assert not (out / "w01" / "s02_1.npz").exists()
+    with open(out / "index.csv", encoding="utf-8") as f:
+        assert [r["signer_id"] for r in csv.DictReader(f)] == ["s01"]
+
+
+def test_exclude_file_is_readable():
+    assert ("w07", "s03") in load_exclude(EXCLUDE_FILE)
