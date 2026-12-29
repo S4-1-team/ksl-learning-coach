@@ -113,3 +113,45 @@ def test_too_few_frames_with_shoulders(ref):
         f["body"] = copy.deepcopy(f["body"])
         f["body"]["r_shoulder"][-1] = 0.1
     assert judge(raw(frames), ref)["hold_reason"] == "TOO_FEW_FRAMES"
+
+
+def test_no_direction_when_errors_cancel_out():
+    # 앞 절반은 오른쪽, 뒤 절반은 왼쪽으로 같은 만큼 벗어나면 "아래로" 같은 엉뚱한 안내가 나오면 안 된다
+    ref = raw(make_sign(n=40, path=lambda t: (0.45, 0.45)))
+    user = raw(make_sign(n=40, path=lambda t: (0.45 + (0.2 if t < 0.5 else -0.2), 0.45)))
+    r = judge(user, ref)
+    assert r["position"]["verdict"] == "wrong" and r["position"]["direction"] is None
+
+
+def test_nan_features_are_rejected(ref):
+    broken = copy.deepcopy(ref)
+    broken["hand_shape_raw"][5] = np.nan
+    with pytest.raises(ValueError):
+        judge(broken, ref)
+
+
+def _edit_hand(raw, change):
+    """오른손 좌표만 바꾼 복사본."""
+    out = copy.deepcopy(raw)
+    out["hand_shape_raw"][:, 1] = change(out["hand_shape_raw"][:, 1])
+    return out
+
+
+@pytest.mark.parametrize("deg", [-40, 25, 40])
+def test_turned_hand_keeps_shape_correct(ref, deg):
+    # 수향은 판정 범위가 아니므로 손을 화면 안에서 돌려도 수형은 맞아야 한다
+    c, s = np.cos(np.radians(deg)), np.sin(np.radians(deg))
+    r = judge(_edit_hand(ref, lambda p: p @ np.array([[c, s], [-s, c]])), ref)
+    assert r["shape"]["verdict"] == "correct" and r["distance"]["shape"] < 1e-6
+
+
+@pytest.mark.parametrize("finger", [1, 2, 3, 4])
+def test_one_folded_finger_is_shape_wrong(ref, finger):
+    first = 1 + 4 * finger  # 검지 5, 중지 9, 약지 13, 소지 17
+
+    def fold(p):
+        p[:, first + 1: first + 4] = p[:, first: first + 1] * 0.8  # 끝마디가 손바닥 쪽으로 접힘
+        return p
+
+    r = judge(_edit_hand(ref, fold), ref)
+    assert r["shape"]["verdict"] == "wrong" and r["position"]["verdict"] == "correct"

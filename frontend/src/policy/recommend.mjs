@@ -52,14 +52,16 @@ function p1(words, summary) {
 
 function p2(words, summary) {
   const last = summary.last_word_id;
-  const r = last ? summary.results[last] : null;
+  // 단어 목록이 바뀌어 지금은 없는 단어면 다시 권하지 않는다
+  const r = words.some((w) => w.id === last) ? summary.results[last] : null;
   const lastWrong = r && ELEMENTS.some((el) => r[el].length && r[el][r[el].length - 1] === "wrong");
   if (!lastWrong) return p1(words, summary);
   return [last, ...p1(words, summary).filter((id) => id !== last)];
 }
 
 function p3(words, summary) {
-  const all = Object.values(summary.results);
+  // 지금 단어 목록에 있는 단어의 기록만 본다
+  const all = words.map((w) => summary.results[w.id]).filter(Boolean);
   if (all.length === 0) return p1(words, summary);
   // ① 오답률이 높은 요소 (동점이면 수형)
   const rate = (el) => wrongRate(all.flatMap((r) => r[el]));
@@ -69,9 +71,9 @@ function p3(words, summary) {
   const key = TAG_KEY[el];
   const byTag = new Map();
   for (const w of words) {
-    const r = summary.results[w.id];
-    if (!w[key] || !r) continue;
-    byTag.set(w[key], [...(byTag.get(w[key]) ?? []), ...r[el]]);
+    if (!w[key]) continue;
+    // 기록이 없는 단어도 태그 순서에는 넣는다 (동점이면 words 앞쪽 태그)
+    byTag.set(w[key], [...(byTag.get(w[key]) ?? []), ...(summary.results[w.id]?.[el] ?? [])]);
   }
   let bestTag = null;
   let bestRate = 0;

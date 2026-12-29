@@ -1,0 +1,132 @@
+// 흐름: 단어 고르기 → 촬영 → 판정 요청 → 결과 화면 (이슈 #20)
+import { useEffect, useRef, useState } from 'react'
+
+import CaptureView from './components/CaptureView.jsx'
+import ResultView from './components/ResultView.jsx'
+import WordPicker from './components/WordPicker.jsx'
+import { fetchWords, postJudge } from './lib/api.js'
+import { toJudgeRequest } from './lib/keypoints.js'
+import { errorText } from './lib/messages.js'
+
+const USE_MOCK = import.meta.env.MODE === 'mock'
+
+export default function App() {
+  const [sessionId] = useState(() => crypto.randomUUID()) // 페이지를 연 동안 한 연습 세션
+  const [words, setWords] = useState(null)
+  const [wordsError, setWordsError] = useState('')
+  const [wordsReload, setWordsReload] = useState(0)
+  const [wordId, setWordId] = useState('')
+  const [recording, setRecording] = useState(false)
+  // idle | judging | done | error. done에는 result·elapsedMs, error에는 error·captured
+  const [judge, setJudge] = useState({ status: 'idle' })
+  const captureRef = useRef(null)
+
+  useEffect(() => {
+    let cancelled = false
+    fetchWords()
+      .then((list) => {
+        if (cancelled) return
+        setWords(list)
+        setWordsError('')
+        setWordId((current) => (list.some((w) => w.id === current) ? current : (list[0]?.id ?? '')))
+      })
+      .catch((err) => {
+        if (!cancelled) setWordsError(errorText(err))
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [wordsReload])
+
+  function reloadWords() {
+    setWords(null)
+    setWordsError('')
+    setWordsReload((n) => n + 1)
+  }
+
+  async function sendJudge(captured) {
+    const startedAt = performance.now()
+    setJudge({ status: 'judging' })
+    try {
+      const result = await postJudge(toJudgeRequest({ wordId: captured.wordId, sessionId, capture: captured.capture }))
+      setJudge({ status: 'done', result, elapsedMs: performance.now() - startedAt })
+    } catch (err) {
+      setJudge({ status: 'error', error: err, captured })
+    }
+  }
+
+  function handleRecordingChange(isRecording) {
+    setRecording(isRecording)
+    if (isRecording) setJudge({ status: 'idle' }) // 새로 촬영하면 이전 결과는 지운다
+  }
+
+  function retry() {
+    setJudge({ status: 'idle' })
+    captureRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+  }
+
+  function changeWord(id) {
+    setWordId(id)
+    setJudge({ status: 'idle' })
+  }
+
+  const index = words?.findIndex((w) => w.id === wordId) ?? -1
+  const currentWord = index >= 0 ? words[index] : null
+  const nextWord = words && words.length > 1 && index >= 0 ? words[(index + 1) % words.length] : null
+
+  return (
+    <main className="app">
+      <h1>한국수어 학습 코치</h1>
+      <p className="hint">
+        단어를 고르고 촬영하면 손 모양(수형)과 손 위치(수위)를 판정해요. 영상은 저장하거나 보내지 않아요.
+        {USE_MOCK && <strong className="mock-tag"> 가짜 응답 모드</strong>}
+      </p>
+
+      <div className="word-row">
+        <WordPicker
+          words={words}
+          error={wordsError}
+          value={wordId}
+          onChange={changeWord}
+          onReload={reloadWords}
+          disabled={recording || judge.status === 'judging'}
+        />
+        {currentWord && <p className="current-word">{currentWord.gloss}</p>}
+      </div>
+
+      <div ref={captureRef}>
+        <CaptureView
+          wordId={wordId}
+          disabled={judge.status === 'judging'}
+          onCaptured={sendJudge}
+          onRecordingChange={handleRecordingChange}
+        />
+      </div>
+
+      {judge.status === 'judging' && <p className="judging">판정 중…</p>}
+
+      {judge.status === 'error' && (
+        <div className="notice-box">
+          <p>{errorText(judge.error)}</p>
+          <p className="muted">오류 코드: {judge.error?.code ?? '알 수 없음'}</p>
+          <div className="controls">
+            <button onClick={() => sendJudge(judge.captured)}>다시 보내기</button>
+            <button className="secondary" onClick={() => setJudge({ status: 'idle' })}>
+              닫기
+            </button>
+          </div>
+        </div>
+      )}
+
+      {judge.status === 'done' && (
+        <ResultView
+          result={judge.result}
+          elapsedMs={judge.elapsedMs}
+          nextWord={nextWord}
+          onRetry={retry}
+          onNext={() => changeWord(nextWord.id)}
+        />
+      )}
+    </main>
+  )
+}
