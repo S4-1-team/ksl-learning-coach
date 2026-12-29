@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from judge.baseline_a import MIN_FRAMES, judge
-from judge.preprocess import FINGER_CHAINS, joint_angles, preprocess_sequence, resample_sequence
+from judge.preprocess import FINGER_CHAINS, HAND_SIZE_PAIRS, joint_angles, preprocess_sequence, resample_sequence
 from synth import H, W, make_body, make_hand, make_sign  # ml/tests/synth.py (테스트용 가짜 키포인트)
 from synthesis.generate import (
     CLOSED_MAX,
@@ -173,6 +173,11 @@ def visible(r, k):
     return r["mask_raw"][:, k * 21] == 1
 
 
+def hand_sizes(pts):
+    """프레임별 손 크기 (F, 21, 2) → (F,): HAND_SIZE_PAIRS 길이 중 가장 긴 것. 생성기 구현과 따로 계산한다."""
+    return np.max([np.linalg.norm(pts[:, i] - pts[:, j], axis=1) for i, j in HAND_SIZE_PAIRS], axis=0)
+
+
 def openness_of(r, finger, k=1):
     """프레임별 openness (보이는 프레임만). 생성기 구현과 따로 계산한다."""
     pts = r["hand_shape_raw"][visible(r, k), k]
@@ -201,7 +206,7 @@ def raw_tip_shift(src, out, k, finger):
     a, b = src["hand_shape_raw"][vis, k], out["hand_shape_raw"][vis, k]
     back = undo_rotation(a, b, finger)
     tip = FINGER_CHAINS[finger][-1]
-    return float((np.linalg.norm(back[:, tip] - a[:, tip], axis=1) / np.linalg.norm(a[:, 9], axis=1)).mean())
+    return float((np.linalg.norm(back[:, tip] - a[:, tip], axis=1) / hand_sizes(a)).mean())
 
 
 def resampled_tip_shift(src, out, k, finger):
@@ -211,7 +216,7 @@ def resampled_tip_shift(src, out, k, finger):
     a, b = ra["hand_shape"][ok, k], rb["hand_shape"][ok, k]
     back = undo_rotation(a, b, finger)
     tip = FINGER_CHAINS[finger][-1]
-    return float((np.linalg.norm(back[:, tip] - a[:, tip], axis=1) / np.linalg.norm(a[:, 9], axis=1)).mean())
+    return float((np.linalg.norm(back[:, tip] - a[:, tip], axis=1) / hand_sizes(a)).mean())
 
 
 def finger_changed(src, out, k):
@@ -577,7 +582,7 @@ def test_extend_geometry_in_jitter_range():
         turns = []
         for i in range(1, 4):
             seg = p[:, chain[i + 1]] - p[:, chain[i]]
-            length = np.linalg.norm(seg, axis=1) / np.linalg.norm(p[:, 9], axis=1)
+            length = np.linalg.norm(seg, axis=1) / hand_sizes(p)
             lo = EXTEND_LENGTHS[i - 1] * (1 - EXTEND_LENGTH_JITTER) * (1 - SLOW_LENGTH) - 1e-9
             hi = EXTEND_LENGTHS[i - 1] * (1 + EXTEND_LENGTH_JITTER) * (1 + SLOW_LENGTH) + 1e-9
             assert ((lo <= length) & (length <= hi)).all()
@@ -840,7 +845,7 @@ def assert_final_shape_ok(src, out, k, finger, op):
                  (ra["hand_shape"][ok, k], rb["hand_shape"][ok, k])):
         o = np.linalg.norm(b[:, chain[4]], axis=1) / np.linalg.norm(b[:, chain[1]], axis=1)
         assert (o <= CLOSED_MAX).mean() >= FOLD_DONE_RATIO if op == "fold" else (o >= OPEN_MIN).all()
-        size = np.linalg.norm(a[:, 9], axis=1)
+        size = hand_sizes(a)
         assert (np.linalg.norm(b[:, chain[4]] - a[:, chain[4]], axis=1) / size).mean() >= MIN_TIP_SHIFT
         # 떨림이 없는 점(손목·첫 관절)으로 공통 회전을 구해 되돌려도 이동이 충분해야 한다
         back = b @ best_rotation(a[0], b[0], [0, 5, 9, 13, 17])

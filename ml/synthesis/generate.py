@@ -42,7 +42,7 @@ import copy
 import numpy as np
 
 from judge.baseline_a import MIN_FRAMES, VISIBLE_RATIO_MIN, active_hands
-from judge.preprocess import (FINGER_CHAINS, HAND_SIZE_REF, N_HAND, hand_visible, joint_angles, position_valid,
+from judge.preprocess import (FINGER_CHAINS, HAND_SIZE_PAIRS, N_HAND, hand_visible, joint_angles, position_valid,
                               resample_sequence)
 
 # 잠정값 (상수 하나로 두고 문서에 "잠정"으로 적는다)
@@ -93,8 +93,12 @@ def _copy_raw(raw):
 
 
 def _hand_size(pts):
-    """정규화 손 좌표 (..., 21, 2)의 손 크기 (손목 ~ 중지 시작 관절). 전처리 결과면 1."""
-    return np.linalg.norm(pts[..., HAND_SIZE_REF, :] - pts[..., 0, :], axis=-1)
+    """정규화 손 좌표 (..., 21, 2)의 프레임별 손 크기 (...,): HAND_SIZE_PAIRS 길이 중 가장 긴 것.
+
+    재표본화 전 전처리 결과면 1.
+    """
+    a, b = np.array(HAND_SIZE_PAIRS).T
+    return np.linalg.norm(pts[..., a, :] - pts[..., b, :], axis=-1).max(axis=-1)
 
 
 def _rot(rad):
