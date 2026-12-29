@@ -117,7 +117,14 @@ h1 {
   background: rgba(0, 0, 0, 0.65);
   color: #fde68a;
   font-size: 0.9rem;
-  white-space: nowrap;
+  /* 좁은 화면에서도 잘리지 않게 영상 안에서 줄바꿈 */
+  width: max-content;
+  max-width: calc(100% - 24px);
+  text-align: center;
+}
+
+.framing:empty {
+  display: none;
 }
 
 .tips {

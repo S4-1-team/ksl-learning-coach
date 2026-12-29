@@ -55,9 +55,14 @@ export default function App() {
     }
   }
 
-  function handleRecordingChange(isRecording) {
-    setRecording(isRecording)
-    if (isRecording) setJudge({ status: 'idle' }) // 새로 촬영하면 이전 결과는 지운다
+  // 카운트다운·촬영 중에는 단어를 잠근다
+  function handleRecordingChange(isBusy) {
+    setRecording(isBusy)
+  }
+
+  // 실제 촬영이 시작되면 이전 결과를 지운다 (카운트다운을 취소하면 결과가 남음)
+  function handleRecordingStart() {
+    setJudge({ status: 'idle' })
   }
 
   function retry() {
@@ -100,6 +105,7 @@ export default function App() {
           disabled={judge.status === 'judging'}
           onCaptured={sendJudge}
           onRecordingChange={handleRecordingChange}
+          onRecordingStart={handleRecordingStart}
         />
       </div>
 
@@ -110,8 +116,11 @@ export default function App() {
           <p>{errorText(judge.error)}</p>
           <p className="muted">오류 코드: {judge.error?.code ?? '알 수 없음'}</p>
           <div className="controls">
-            <button onClick={() => sendJudge(judge.captured)}>다시 보내기</button>
-            <button className="secondary" onClick={() => setJudge({ status: 'idle' })}>
+            {/* 카운트다운·촬영 중에 보내면 이전 요청이 새 촬영 결과와 섞이므로 잠근다 */}
+            <button onClick={() => sendJudge(judge.captured)} disabled={recording}>
+              다시 보내기
+            </button>
+            <button className="secondary" onClick={() => setJudge({ status: 'idle' })} disabled={recording}>
               닫기
             </button>
           </div>
@@ -123,6 +132,7 @@ export default function App() {
           result={judge.result}
           elapsedMs={judge.elapsedMs}
           nextWord={nextWord}
+          disabled={recording}
           onRetry={retry}
           onNext={() => changeWord(nextWord.id)}
         />

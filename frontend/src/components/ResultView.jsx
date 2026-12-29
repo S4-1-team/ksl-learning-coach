@@ -3,7 +3,8 @@ import { useEffect, useRef } from 'react'
 
 import { describeResult } from '../lib/messages.js'
 
-export default function ResultView({ result, elapsedMs, nextWord, onRetry, onNext }) {
+// disabled: 카운트다운·촬영 중에는 버튼을 잠근다 (다른 단어로 판정되거나 결과가 섞이지 않게)
+export default function ResultView({ result, elapsedMs, nextWord, disabled = false, onRetry, onNext }) {
   const d = describeResult(result)
   const sectionRef = useRef(null)
 
@@ -27,9 +28,11 @@ export default function ResultView({ result, elapsedMs, nextWord, onRetry, onNex
       </p>
 
       <div className="controls">
-        <button onClick={onRetry}>다시 촬영</button>
+        <button onClick={onRetry} disabled={disabled}>
+          다시 촬영
+        </button>
         {nextWord && (
-          <button className="secondary" onClick={onNext}>
+          <button className="secondary" onClick={onNext} disabled={disabled}>
             다음 단어: {nextWord.gloss}
           </button>
         )}
