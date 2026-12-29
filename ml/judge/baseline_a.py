@@ -130,15 +130,8 @@ def _hold_result(reason):
     }
 
 
-def judge(user_raw, ref_raw, thresholds=None):
-    """사용자 동작을 시범과 비교해 수형·수위를 판정한다.
-
-    반환 예:
-      {"shape": {"verdict": "wrong", "score": 0.42},
-       "position": {"verdict": "correct", "score": 0.88, "direction": None},
-       "hold_reason": None, "distance": {"shape": 0.69, "position": 0.04}}
-    """
-    th = {**DEFAULT_THRESHOLD, **(thresholds or {})}
+def measure(user_raw, ref_raw):
+    """임계값을 적용하기 전의 (거리, 수위 방향, 입력 보류 사유)."""
     hands = active_hands(ref_raw)
     if not hands:
         raise ValueError("시범 동작에서 손이 충분히 보이지 않음")
@@ -147,7 +140,7 @@ def judge(user_raw, ref_raw, thresholds=None):
 
     reason = _hold_reason(user_raw, hands)
     if reason:
-        return _hold_result(reason)
+        return None, None, reason
 
     # 손이 여럿이면 거리가 가장 큰(가장 많이 다른) 손으로 판정
     shape_d, pos_d, pos_dir = -1.0, -1.0, None
@@ -158,6 +151,23 @@ def judge(user_raw, ref_raw, thresholds=None):
         shape_d = max(shape_d, d_s)
         if d_p > pos_d:
             pos_d, pos_dir = d_p, direction(up, rp, path)
+
+    return {"shape": shape_d, "position": pos_d}, pos_dir, None
+
+
+def judge(user_raw, ref_raw, thresholds=None):
+    """사용자 동작을 시범과 비교해 수형·수위를 판정한다.
+
+    반환 예:
+      {"shape": {"verdict": "wrong", "score": 0.42},
+       "position": {"verdict": "correct", "score": 0.88, "direction": None},
+       "hold_reason": None, "distance": {"shape": 0.69, "position": 0.04}}
+    """
+    th = {**DEFAULT_THRESHOLD, **(thresholds or {})}
+    distance, pos_dir, reason = measure(user_raw, ref_raw)
+    if reason:
+        return _hold_result(reason)
+    shape_d, pos_d = distance["shape"], distance["position"]
 
     # 판정 점수가 임계값 근처로 애매하면 UNCERTAIN (입력이 괜찮을 때만 나오므로 우선순위 맨 뒤)
     if any(abs(d - th[e]) <= UNCERTAIN_MARGIN * th[e] for e, d in (("shape", shape_d), ("position", pos_d))):
@@ -172,5 +182,5 @@ def judge(user_raw, ref_raw, thresholds=None):
                          "direction": None if pos_ok else pos_dir},
             "hold_reason": None,
         }
-    result["distance"] = {"shape": shape_d, "position": pos_d}
+    result["distance"] = distance
     return result

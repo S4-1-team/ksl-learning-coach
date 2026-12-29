@@ -26,7 +26,7 @@ if __package__ in (None, ""):  # python ml/judge/fit.py 로 실행할 때
 
 from eval.metrics import compute_metrics  # noqa: E402
 from eval.split import SPLITS  # noqa: E402
-from judge.baseline_a import THRESHOLD_QUANTILE, UNCERTAIN_MARGIN, fit_threshold, judge  # noqa: E402
+from judge.baseline_a import THRESHOLD_QUANTILE, UNCERTAIN_MARGIN, fit_threshold, measure  # noqa: E402
 
 ELEMENTS = ("shape", "position")
 TAGS = {"shape": "shape_group", "position": "position_zone"}
@@ -64,12 +64,10 @@ def compare(user, ref):
     pair = {"word": ref["word"], "user_word": user["word"], "user": user["signer"], "ref": ref["signer"],
             "distance": None, "reason": None}
     try:
-        r = judge(user["raw"], ref["raw"])
+        distance, _, reason = measure(user["raw"], ref["raw"])
     except ValueError:  # 시범으로 쓸 수 없는 영상 (손이나 어깨가 충분히 안 보임)
         return dict(pair, reason="BAD_REFERENCE")
-    if "distance" not in r:
-        return dict(pair, reason=r["hold_reason"])
-    return dict(pair, distance=r["distance"])
+    return dict(pair, distance=distance, reason=reason)
 
 
 def same_word_pairs(samples, ref_signer=None):
@@ -107,9 +105,11 @@ def fit(pairs, q=THRESHOLD_QUANTILE):
     return {e: fit_threshold([d[e] for d in ok], q) for e in ELEMENTS}
 
 
-def verdicts(distance, thresholds):
-    """거리 → 요소별 판정. baseline_a.judge와 같은 규칙 (한 요소라도 애매하면 둘 다 보류)."""
-    if distance is None or any(abs(distance[e] - thresholds[e]) <= UNCERTAIN_MARGIN * thresholds[e] for e in ELEMENTS):
+def verdicts(distance, thresholds, *, hold_uncertain=True):
+    """기본은 서비스와 같이 판정. 강제 이진 비교에서는 임계값 근처의 보류만 끈다."""
+    if distance is None or (hold_uncertain and any(
+        abs(distance[e] - thresholds[e]) <= UNCERTAIN_MARGIN * thresholds[e] for e in ELEMENTS
+    )):
         return dict.fromkeys(ELEMENTS, "hold")
     return {e: "correct" if distance[e] <= thresholds[e] else "wrong" for e in ELEMENTS}
 

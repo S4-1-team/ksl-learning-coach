@@ -155,7 +155,7 @@ def position_distance(user, ref, k):
 
 
 def _synthesize(raw, original, ref, kind, rng):
-    """합성 표본 하나 → (사용자 입력, meta, None). 오류가 끝까지 드러나지 않으면 (None, None, 이유).
+    """합성 표본 하나 → (사용자 입력, 합성 raw, meta, None). 오류가 끝까지 드러나지 않으면 (None, None, None, 이유).
 
     이유는 "shape_hidden"(수형이 겹치는 구간에 안 보임), "shape_not_farther"(수형이 시범에서 안 멀어짐),
     "not_farther"(수위가 시범에서 안 멀어짐). 여러 이유가 나왔으면 가장 자주 막은 것 (같으면 이 순서로 앞의 것).
@@ -178,17 +178,18 @@ def _synthesize(raw, original, ref, kind, rng):
             if not position_distance(user, ref, k) > position_distance(original, ref, k):
                 reasons.append("not_farther")
         if not reasons:
-            return user, meta, None
+            return user, out, meta, None
         for reason in reasons:
             failed[reason] += 1
-    return None, None, max(failed, key=failed.get)
+    return None, None, None, max(failed, key=failed.get)
 
 
-def build_dataset(data_dir, seed=0, repeats=1, splits=SPLITS):
+def build_dataset(data_dir, seed=0, repeats=1, splits=SPLITS, *, include_raw=False):
     """data_dir의 영상으로 표본을 만든다. 영상 하나당 최대 repeats × 4종류.
 
     splits: 표본을 만들 split. 나머지 split의 영상은 읽지 않는다 (시범으로 쓰는 train은 늘 읽음).
     무엇을 고르든 남은 split의 표본은 전부 만들었을 때와 같다.
+    include_raw: True면 최종 채택된 합성 동작(user_raw)과 같은 시범(ref_raw)의 재표본화 전 특징도 반환한다.
 
     반환: (samples, report)
     samples: 표본 dict 목록
@@ -237,15 +238,16 @@ def build_dataset(data_dir, seed=0, repeats=1, splits=SPLITS):
             ref_key = choices[_rng(seed, *key, i, "ref").integers(len(choices))]
             for kind in KINDS:
                 try:
-                    user, meta, reason = _synthesize(raws[key], original, refs[ref_key], kind,
-                                                     _rng(seed, *key, i, kind))
+                    user, user_raw, meta, reason = _synthesize(
+                        raws[key], original, refs[ref_key], kind, _rng(seed, *key, i, kind)
+                    )
                 except ValueError:
                     report["skipped"][word, kind] += 1
                     continue
                 if reason is not None:
                     report[reason][word, kind] += 1
                     continue
-                samples.append({
+                sample = {
                     "user": user,
                     "ref": {k: v.copy() for k, v in refs[ref_key].items()},  # 표본끼리 배열을 나눠 쓰지 않게
                     "hands": list(hands[key]),
@@ -253,7 +255,11 @@ def build_dataset(data_dir, seed=0, repeats=1, splits=SPLITS):
                     "split": row["split"], "word_id": word, "kind": kind,
                     "user_signer": signer, "user_take": take,
                     "ref_signer": ref_key[1], "ref_take": ref_key[2],
-                })
+                }
+                if include_raw:
+                    sample["user_raw"] = user_raw
+                    sample["ref_raw"] = {k: v.copy() for k, v in raws[ref_key].items()}
+                samples.append(sample)
     return samples, report
 
 
