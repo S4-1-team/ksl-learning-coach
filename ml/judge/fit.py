@@ -34,12 +34,22 @@ OTHER_WORDS = 5  # 검출률을 잴 때 시범 하나에 넣어 볼 다른 단�
 
 
 def load_samples(data_dir):
-    """index.csv → [{word, signer, raw}]. test 촬영자는 뺀다."""
+    """index.csv → [{word, signer, raw}]. 한 행이라도 test인 촬영자는 모두 뺀다.
+
+    split이 전부 비어 있으면 모두 쓴다. 일부만 비어 있으면 ValueError (나눈 뒤에 단어를 더 변환한 경우라,
+    그대로 쓰면 test 촬영자의 새 행이 섞인다).
+    """
     data_dir = Path(data_dir)
     with open(data_dir / "index.csv", newline="", encoding="utf-8-sig") as f:
-        rows = [r for r in csv.DictReader(f) if (r.get("split") or "").strip() != "test"]
+        rows = list(csv.DictReader(f))
+    splits = [(r.get("split") or "").strip() for r in rows]
+    if any(splits) and not all(splits):
+        raise ValueError(f"index.csv의 split이 {splits.count('')}개 행에서 비어 있음. ml/eval/split.py를 다시 돌려야 함")
+    test = {r["signer_id"] for r, split in zip(rows, splits) if split == "test"}
     samples = []
     for r in rows:
+        if r["signer_id"] in test:
+            continue
         with np.load(data_dir / r["word_id"] / f"{r['signer_id']}_{r['take']}.npz") as z:
             samples.append({"word": r["word_id"], "signer": r["signer_id"], "raw": {k: z[k] for k in RAW_KEYS}})
     return samples
@@ -159,7 +169,10 @@ def main(argv=None):
     ap.add_argument("--json", help="결과를 저장할 경로")
     a = ap.parse_args(argv)
 
-    samples, tags = load_samples(a.data), load_tags(a.words)
+    try:
+        samples, tags = load_samples(a.data), load_tags(a.words)
+    except ValueError as exc:
+        ap.error(str(exc))
     signers = sorted({s["signer"] for s in samples})
     if a.ref and a.ref not in signers:
         ap.error(f"{a.ref} 촬영자가 없음 (있는 촬영자: {', '.join(signers) or '없음'})")
