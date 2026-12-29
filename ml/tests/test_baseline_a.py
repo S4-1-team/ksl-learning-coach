@@ -128,3 +128,30 @@ def test_nan_features_are_rejected(ref):
     broken["hand_shape_raw"][5] = np.nan
     with pytest.raises(ValueError):
         judge(broken, ref)
+
+
+def _edit_hand(raw, change):
+    """오른손 좌표만 바꾼 복사본."""
+    out = copy.deepcopy(raw)
+    out["hand_shape_raw"][:, 1] = change(out["hand_shape_raw"][:, 1])
+    return out
+
+
+@pytest.mark.parametrize("deg", [-40, 25, 40])
+def test_turned_hand_keeps_shape_correct(ref, deg):
+    # 수향은 판정 범위가 아니므로 손을 화면 안에서 돌려도 수형은 맞아야 한다
+    c, s = np.cos(np.radians(deg)), np.sin(np.radians(deg))
+    r = judge(_edit_hand(ref, lambda p: p @ np.array([[c, s], [-s, c]])), ref)
+    assert r["shape"]["verdict"] == "correct" and r["distance"]["shape"] < 1e-6
+
+
+@pytest.mark.parametrize("finger", [1, 2, 3, 4])
+def test_one_folded_finger_is_shape_wrong(ref, finger):
+    first = 1 + 4 * finger  # 검지 5, 중지 9, 약지 13, 소지 17
+
+    def fold(p):
+        p[:, first + 1: first + 4] = p[:, first: first + 1] * 0.8  # 끝마디가 손바닥 쪽으로 접힘
+        return p
+
+    r = judge(_edit_hand(ref, fold), ref)
+    assert r["shape"]["verdict"] == "wrong" and r["position"]["verdict"] == "correct"
