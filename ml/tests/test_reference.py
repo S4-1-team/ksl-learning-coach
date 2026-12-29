@@ -148,6 +148,35 @@ def test_two_takes_of_one_word_are_not_saved(tmp_path, capsys):
     assert reference.main([*takes, "--check", "--words", str(WORDS)]) == 0
 
 
+def test_star_and_home_are_expanded(tmp_path, capsys, monkeypatch):
+    # PowerShell처럼 *와 ~가 그대로 들어온 경우
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path))
+    for i in (2, 1):
+        write(tmp_path / f"w01_{i}.json", request(make_sign(30)))
+    (tmp_path / "w01_folder.json").mkdir()
+    args = ["--check", "--words", str(WORDS)]
+    assert reference.main(["~/w01_*.json", *args]) == 0
+    printed = capsys.readouterr().out
+    assert printed.count("[통과]") == 2 and printed.index("w01_1.json") < printed.index("w01_2.json")
+    assert reference.main(["~/w01_*.json", str(tmp_path / "w01_1.json"), *args]) == 0
+    assert capsys.readouterr().out.count("[통과]") == 2  # 같은 파일은 한 번만
+
+
+def test_name_with_brackets_is_a_plain_file(tmp_path, capsys):
+    path = write(tmp_path / "w01 [1].json", request(make_sign(30)))
+    assert reference.main([path, "--check", "--words", str(WORDS)]) == 0
+    assert "[통과]" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name", ["none.json", "none_*.json"])
+def test_missing_file_is_reported(tmp_path, capsys, name):
+    good = write(tmp_path / "good.json", request(make_sign(30)))
+    assert reference.main([str(tmp_path / name), good, "--check", "--words", str(WORDS)]) == 1
+    printed = capsys.readouterr().out
+    assert f"{name}: 파일을 찾을 수 없음" in printed and "[통과] good.json" in printed
+
+
 def test_command_line(tmp_path):
     good = write(tmp_path / "good.json", request(make_sign(30)))
     r = subprocess.run([sys.executable, "ml/judge/reference.py", good, "--out", str(tmp_path / "refs")], cwd=ROOT,
