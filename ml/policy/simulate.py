@@ -10,7 +10,8 @@
 - 판정은 HOLD_RATE 확률로 보류(실력 변화 없음), 아니면 JUDGE_ERROR 확률로 뒤집힌다.
 
 습득 판정은 앱과 같은 recommend.is_mastered (최근 5회 중 4회)를 쓴다.
-추천 목록이 비면(모든 단어 습득) 그 학습자는 끝난다.
+모든 단어를 습득하면 그 학습자는 끝난다. 추천 목록이 비었는지로 보지 않는다: P2·P3는 다 습득해도
+마지막 결과가 틀림이면 그 단어를 다시 권하기 때문이다.
 
 비교 지표 (docs/feature-spec.md D5)
 - attempts_to_all: 모든 단어를 습득할 때까지 시도 수 (예산 안에 못 끝내면 None)
@@ -125,6 +126,8 @@ def judge(true_ok, rng, hold_rate=HOLD_RATE, judge_error=JUDGE_ERROR):
 
 def run_learner(policy, words, seed, budget=500, hold_rate=HOLD_RATE, judge_error=JUDGE_ERROR, **learner_kw):
     """학습자 한 명이 정책을 따라 예산만큼 연습한 결과."""
+    if not words:
+        raise ValueError("단어 목록이 비어 있음")
     learner = Learner(words, seed, **learner_kw)
     rng = random.Random(seed * 7919 + 1)  # 수행·판정 난수 (정책마다 같은 순서로 시작)
     attempts = []
@@ -132,12 +135,8 @@ def run_learner(policy, words, seed, budget=500, hold_rate=HOLD_RATE, judge_erro
     mastered_at = {}
     attempts_to_all = None
     summary = summarize(attempts)
-    for step in range(budget):
-        order = recommend(policy, words, summary)
-        if not order:
-            attempts_to_all = step
-            break
-        wid = order[0]
+    for step in range(1, budget + 1):
+        wid = recommend(policy, words, summary)[0]
         verdict = judge(learner.perform(wid, rng), rng, hold_rate, judge_error)
         if verdict["shape"] != "hold":
             learner.practice(wid)
@@ -152,9 +151,9 @@ def run_learner(policy, words, seed, budget=500, hold_rate=HOLD_RATE, judge_erro
         summary = summarize(attempts)
         if wid not in mastered_at and is_mastered(summary, wid):
             mastered_at[wid] = spent[wid]
-    else:
-        if not recommend(policy, words, summary):
-            attempts_to_all = budget
+        if all(is_mastered(summary, w["id"]) for w in words):
+            attempts_to_all = step
+            break
     n = len(words)
     unmastered = sum(not is_mastered(summary, w["id"]) for w in words)
     true_unmastered = sum(not learner.truly_mastered(w["id"]) for w in words)
@@ -183,7 +182,8 @@ def _stats(values):
 
 def compare(words=None, learners=200, budget=500, seed=0, policies=POLICY_NAMES, **kw):
     """정책별로 같은 학습자 무리를 돌려 지표를 모은다."""
-    words = words or default_words()
+    if words is None:
+        words = default_words()
     seeds = [seed + i for i in range(learners)]
     out = {}
     for p in policies:

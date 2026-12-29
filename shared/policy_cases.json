@@ -53,6 +53,30 @@
       "policy": "P3",
       "summary": {"last_word_id": "w04", "results": {"w04": {"shape": ["wrong"], "position": ["correct"]}}},
       "expected": ["w04", "w05", "w01", "w02", "w03"]
+    },
+    {
+      "name": "P3: 태그 오답률이 동점이면 words에서 앞에 있는 태그(A), 기록이 없는 단어(w01)의 순서도 봄",
+      "policy": "P3",
+      "summary": {"last_word_id": "w03", "results": {"w02": {"shape": ["wrong"], "position": ["correct"]}, "w03": {"shape": ["wrong"], "position": ["correct"]}}},
+      "expected": ["w01"]
+    },
+    {
+      "name": "P2: 직전 오답 단어가 words에 없으면 추천하지 않음",
+      "policy": "P2",
+      "summary": {"last_word_id": "w99", "results": {"w99": {"shape": ["wrong"], "position": ["correct"]}}},
+      "expected": ["w01", "w02", "w03", "w04", "w05"]
+    },
+    {
+      "name": "P3: 직전 오답 단어가 words에 없으면 추천하지 않음",
+      "policy": "P3",
+      "summary": {"last_word_id": "w99", "results": {"w99": {"shape": ["wrong"], "position": ["correct"]}}},
+      "expected": ["w01", "w02", "w03", "w04", "w05"]
+    },
+    {
+      "name": "P3: words에 없는 단어의 기록은 요소 오답률에도 넣지 않음",
+      "policy": "P3",
+      "summary": {"last_word_id": "w99", "results": {"w99": {"shape": ["wrong"], "position": ["correct"]}, "w01": {"shape": ["correct"], "position": ["wrong"]}}},
+      "expected": ["w01", "w04"]
     }
   ]
 }
