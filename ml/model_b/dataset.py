@@ -12,7 +12,10 @@
   그러면 라벨이 틀리므로 원본보다 시범에서 멀어질 때까지 다시 뽑는다 (MAX_DRAWS번까지).
   기준선 A의 임계값으로 거르면 A에 유리한 데이터가 되므로 쓰지 않는다
 - 수형 오류(shape, both): 시범에 손이 안 보이는 구간에만 변형이 있으면 비교로 알 수 없다. 손이 둘 다 보이는
-  프레임에서 잰 손가락 끝 이동이 MIN_TIP_SHIFT 이상일 때까지 같은 방법으로 다시 뽑는다
+  프레임에서 잰 손가락 끝 이동이 MIN_TIP_SHIFT 이상일 때까지 같은 방법으로 다시 뽑는다.
+  또 촬영자마다 손 모양이 달라서, 바꾼 손가락이 오히려 시범과 비슷해질 수 있다 (시범만 새끼손가락을 접었는데
+  사용자의 새끼손가락을 접은 경우 등). 그래서 바꾼 손가락의 손목~손끝 거리가 시범과 벌어진 정도도
+  원본보다 커야 한다. 여기에도 기준선 A의 임계값은 쓰지 않는다
 - 표본의 split은 사용자 촬영자의 split을 따른다
 - 사용자와 시범을 따로 32프레임으로 재표본화해 둘 다 돌려준다. 입력 방식(쌍 그대로 / DTW 정렬 후 차이)은
   여기서 정하지 않는다
@@ -41,7 +44,7 @@ if __package__ in (None, ""):  # python ml/model_b/dataset.py 로 실행할 때
 
 from eval.split import SPLITS  # noqa: E402
 from judge.baseline_a import MIN_FRAMES, active_hands  # noqa: E402
-from judge.preprocess import hand_visible, position_valid, resample_sequence  # noqa: E402
+from judge.preprocess import FINGER_CHAINS, hand_visible, position_valid, resample_sequence  # noqa: E402
 from synthesis.generate import (HAND_NAMES, KINDS, MIN_RESAMPLED_POSITION, MIN_TIP_SHIFT, PALM_POINTS,  # noqa: E402
                                 _check_finite, generate, tip_shift)
 
@@ -133,6 +136,16 @@ def visible_tip_shift(original, user, ref, k, finger):
     return tip_shift(before, _undo_rotation(before, after), finger)
 
 
+def reach_distance(user, ref, k, finger):
+    """두 동작의 k번 손에서 손가락 하나의 손목~손끝 거리 차이 평균 (손 크기 배수). 둘 다 보이는 프레임이 없으면 NaN."""
+    ok = hand_visible(user["mask"], k) & hand_visible(ref["mask"], k)
+    if not ok.any():
+        return float("nan")
+    wrist, tip = FINGER_CHAINS[finger][0], FINGER_CHAINS[finger][-1]
+    u, r = (np.linalg.norm(s["hand_shape"][ok, k, tip] - s["hand_shape"][ok, k, wrist], axis=1) for s in (user, ref))
+    return float(np.abs(u - r).mean())
+
+
 def position_distance(user, ref, k):
     """재표본화한 두 동작의 k번 손 수위 거리 평균 (어깨 너비 배수). 둘 다 position_valid인 프레임이 없으면 NaN."""
     ok = user["position_valid"][:, k] & ref["position_valid"][:, k]
@@ -144,23 +157,30 @@ def position_distance(user, ref, k):
 def _synthesize(raw, original, ref, kind, rng):
     """합성 표본 하나 → (사용자 입력, meta, None). 오류가 끝까지 드러나지 않으면 (None, None, 이유).
 
-    이유는 "shape_hidden"(수형) 또는 "not_farther"(수위). both에서 둘 다 나왔으면 더 자주 막은 쪽(같으면 수형).
+    이유는 "shape_hidden"(수형이 겹치는 구간에 안 보임), "shape_not_farther"(수형이 시범에서 안 멀어짐),
+    "not_farther"(수위가 시범에서 안 멀어짐). 여러 이유가 나왔으면 가장 자주 막은 것 (같으면 이 순서로 앞의 것).
     original: raw를 재표본화한 것. generate()의 ValueError는 그대로 올린다.
     """
-    failed = {"shape_hidden": 0, "not_farther": 0}
+    failed = {"shape_hidden": 0, "shape_not_farther": 0, "not_farther": 0}
     for _ in range(MAX_DRAWS):
         out, meta = generate(raw, rng, kind)
         user = _model_input(out)
         k = HAND_NAMES.index(meta["hand"]) if meta["hand"] is not None else None
-        hidden = (meta["shape_label"] == "wrong"
-                  and visible_tip_shift(original, user, ref, k, meta["finger"]) < MIN_TIP_SHIFT)
-        # NaN(비교할 프레임 없음)이면 멀어지지 않은 것으로 본다
-        near = (meta["position_label"] == "wrong"
-                and not position_distance(user, ref, k) > position_distance(original, ref, k))
-        if not hidden and not near:
+        reasons = []
+        # 거리가 NaN(비교할 프레임 없음)이면 멀어지지 않은 것으로 본다
+        if meta["shape_label"] == "wrong":
+            f = meta["finger"]
+            if visible_tip_shift(original, user, ref, k, f) < MIN_TIP_SHIFT:
+                reasons.append("shape_hidden")
+            if not reach_distance(user, ref, k, f) > reach_distance(original, ref, k, f):
+                reasons.append("shape_not_farther")
+        if meta["position_label"] == "wrong":
+            if not position_distance(user, ref, k) > position_distance(original, ref, k):
+                reasons.append("not_farther")
+        if not reasons:
             return user, meta, None
-        failed["shape_hidden"] += hidden
-        failed["not_farther"] += near
+        for reason in reasons:
+            failed[reason] += 1
     return None, None, max(failed, key=failed.get)
 
 
@@ -175,6 +195,7 @@ def build_dataset(data_dir, seed=0, repeats=1):
     report:
       skipped: Counter {(word_id, kind): generate()가 ValueError를 내서 빠진 표본 수}
       shape_hidden: Counter {(word_id, kind): 시범과 함께 보이는 구간에 수형 오류가 드러나지 않아 빠진 표본 수}
+      shape_not_farther: Counter {(word_id, kind): 수형 오류가 원본보다 시범에서 멀어지지 않아 빠진 표본 수}
       not_farther: Counter {(word_id, kind): 수위 오류가 원본보다 시범에서 멀어지지 않아 빠진 표본 수}
       no_ref: Counter {(word_id, split): 같은 단어를 한 다른 train 촬영자가 없어 빠진 사용자 영상 수}
       unfit_ref: Counter {(word_id, split): 다른 train 촬영자는 있지만 조건(쓸 수 있음, 판정할 손이 같음,
@@ -189,7 +210,8 @@ def build_dataset(data_dir, seed=0, repeats=1):
     refs = {k: _model_input(raws[k]) for k in train if _usable_ref(raws[k])}
 
     samples = []
-    report = {name: Counter() for name in ("skipped", "shape_hidden", "not_farther", "no_ref", "unfit_ref")}
+    report = {name: Counter() for name in ("skipped", "shape_hidden", "shape_not_farther", "not_farther",
+                                           "no_ref", "unfit_ref")}
     for row in rows:
         key = _key(row)
         word, signer, take = key
@@ -234,6 +256,7 @@ def format_report(samples, report):
         lines.append(f"  {split}: " + ", ".join(f"{k} {made[split, k]}" for k in KINDS))
     for name, title in (("skipped", "합성하지 못해 빠진 표본"),
                         ("shape_hidden", "수형 오류가 시범과 함께 보이는 구간에 드러나지 않아 빠진 표본"),
+                        ("shape_not_farther", "수형 오류가 시범에서 멀어지지 않아 빠진 표본"),
                         ("not_farther", "수위 오류가 시범에서 멀어지지 않아 빠진 표본")):
         lost = report[name]
         lines.append(f"{title} {sum(lost.values())}개")

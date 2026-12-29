@@ -9,7 +9,8 @@ import model_b.dataset as dataset_module
 from judge.aihub import save_npz
 from judge.baseline_a import MIN_FRAMES
 from judge.preprocess import HAND_SIZE_PAIRS, preprocess_sequence, resample_sequence
-from model_b.dataset import build_dataset, format_report, load_index, main, position_distance, visible_tip_shift
+from model_b.dataset import (build_dataset, format_report, load_index, main, position_distance, reach_distance,
+                             visible_tip_shift)
 from synth import H, W, make_hand, make_sign
 from synthesis.generate import KINDS, MIN_RESAMPLED_POSITION, MIN_TIP_SHIFT, generate
 
@@ -218,8 +219,8 @@ def test_overlap_boundary_is_same_for_all_kinds(tmp_path, part, overlap):
         assert [s["kind"] for s in samples] == list(KINDS) and not report["unfit_ref"]
 
 
-def finger_change(before, after):
-    """검지~소지 중 가장 많이 움직인 손끝의 평균 이동 (손 크기 배수, 공통 회전 제외). 구현과 따로 계산한다.
+def finger_changes(before, after):
+    """검지~소지 손끝마다 평균 이동 (손 크기 배수, 공통 회전 제외). 구현과 따로 계산한다.
 
     before, after: (F, 21, 2). 회전은 합성이 바꾸지 않는 첫 관절들로 구한다.
     """
@@ -227,7 +228,12 @@ def finger_change(before, after):
     u, _, vt = np.linalg.svd(after[:, palm].reshape(-1, 2).T @ before[:, palm].reshape(-1, 2))
     back = after @ (u @ vt)
     size = np.max([np.linalg.norm(before[:, i] - before[:, j], axis=1) for i, j in HAND_SIZE_PAIRS], axis=0)
-    return max((np.linalg.norm(back[:, t] - before[:, t], axis=1) / size).mean() for t in (8, 12, 16, 20))
+    return {t: (np.linalg.norm(back[:, t] - before[:, t], axis=1) / size).mean() for t in (8, 12, 16, 20)}
+
+
+def finger_change(before, after):
+    """가장 많이 움직인 손끝의 평균 이동."""
+    return max(finger_changes(before, after).values())
 
 
 def original_shape(root, s):
@@ -267,6 +273,54 @@ def test_common_rotation_is_not_counted_as_finger_change():
     late["mask"][:16] = 0
     assert visible_tip_shift(original, turned, original, 1, 1) > 0.5
     assert visible_tip_shift(original, turned, late, 1, 1) == pytest.approx(0, abs=1e-9)
+
+
+def pinky_data(root):
+    """train 두 명 중 s02만 새끼손가락을 접은 데이터 (다른 차이는 없음)."""
+    root = write_data(root, words=("w01",), signers={"s01": "train", "s02": "train"})
+    for signer, bend in (("s01", 0.0), ("s02", 0.7)):
+        frames = make_sign(n=32)
+        for f in frames:
+            points = f["hands"][0]["points"]
+            points[17:21] = make_hand(points[0][:2], bend=bend)[17:21]
+        save_npz(root / "w01" / f"{signer}_1.npz", preprocess_sequence(frames, W, H))
+    return root
+
+
+def test_shape_error_is_farther_than_original(tmp_path):
+    root = pinky_data(tmp_path)
+    samples, report = build_dataset(root, seed=0, repeats=40)
+    wrong = [s for s in samples if s["shape_label"] == "wrong"]
+    assert Counter((s["user_signer"], s["kind"]) for s in wrong) == {
+        (u, k): 40 for u in ("s01", "s02") for k in ("shape", "both")}
+    assert not any(report.values())
+    for s in wrong:
+        before, after = original_shape(root, s), s["user"]["hand_shape"][:, 1]
+        changes = finger_changes(before, after)
+        tip = max(changes, key=changes.get)  # 바꾼 손가락
+        ref, old, new = (np.linalg.norm(p[:, tip], axis=1) for p in (s["ref"]["hand_shape"][:, 1], before, after))
+        assert np.abs(new - ref).mean() > np.abs(old - ref).mean(), (s["user_signer"], s["kind"], tip)
+    assert_same(samples, build_dataset(root, seed=0, repeats=40)[0])
+
+
+def test_shape_error_never_farther_is_skipped_and_counted(tmp_path, monkeypatch):
+    monkeypatch.setattr(dataset_module, "MAX_DRAWS", 1)
+    samples, report = build_dataset(pinky_data(tmp_path), seed=0, repeats=40)
+    lost = report["shape_not_farther"]
+    assert set(lost) == {("w01", "shape"), ("w01", "both")}
+    assert not report["skipped"] and not report["shape_hidden"]
+    assert len(samples) == 320 - sum(lost.values()) - sum(report["not_farther"].values())
+    assert f"수형 오류가 시범에서 멀어지지 않아 빠진 표본 {sum(lost.values())}개" in format_report(samples, report)
+
+
+def test_reach_distance_uses_frames_visible_in_both():
+    user, ref = ({"hand_shape": np.zeros((4, 2, 21, 2)), "mask": np.ones((4, 49), np.uint8)} for _ in range(2))
+    user["hand_shape"][:, 1, 20, 1] = [9.0, -1.0, 2.0, 9.0]
+    ref["hand_shape"][:, 1, 20, 0] = 2.0
+    user["mask"][0, 21:42] = ref["mask"][3, 21:42] = 0
+    assert reach_distance(user, ref, 1, 4) == 0.5  # (|1 - 2| + |2 - 2|) / 2, 방향은 보지 않는다
+    user["mask"][:, 21:42] = 0
+    assert np.isnan(reach_distance(user, ref, 1, 4))
 
 
 def index_folds_halfway():
