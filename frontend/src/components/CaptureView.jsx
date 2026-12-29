@@ -1,4 +1,5 @@
 // 웹캠 촬영 화면: 키포인트 추출 → 명세 형식 JSON (이슈 #19)
+// - 촬영이 끝나면 onCaptured({ wordId, capture })로 넘긴다. 판정 요청은 App이 한다 (이슈 #20)
 // - 웹캠 루프는 state 대신 ref로 처리한다 (프레임마다 다시 그리지 않게)
 // - 화면은 거울처럼 보여 주지만(CSS 반전), 검출과 저장은 반전 전 원본 좌표로 한다
 // - 영상은 어디에도 보내거나 저장하지 않는다
@@ -23,18 +24,29 @@ const BODY_LINES = [
 ]
 const BODY_INDEXES = [0, 11, 12, 13, 14, 15, 16]
 
-export default function CaptureView() {
+export default function CaptureView({ wordId, disabled = false, onCaptured, onRecordingChange }) {
   const videoRef = useRef(null)
   const canvasRef = useRef(null)
   const landmarkersRef = useRef(null)
   const recRef = useRef({ active: false, startAt: 0, lastT: -Infinity, frames: [], timer: 0, wordId: '' })
+  // 웹캠 루프(아래 effect) 안에서 최신 콜백을 부르기 위해 ref에 담아 둔다
+  const onCapturedRef = useRef(onCaptured)
+  const onRecordingChangeRef = useRef(onRecordingChange)
 
   const [status, setStatus] = useState('loading') // loading | ready | error
   const [errorMessage, setErrorMessage] = useState('')
   const [notice, setNotice] = useState('') // 촬영 관련 안내 (오류 화면과 별개)
   const [recording, setRecording] = useState(false)
-  const [request, setRequest] = useState(null) // 촬영이 끝난 판정 요청 JSON
-  const [wordId, setWordId] = useState('w01')
+  const [request, setRequest] = useState(null) // 마지막 촬영 { wordId, capture }
+
+  useEffect(() => {
+    onCapturedRef.current = onCaptured
+    onRecordingChangeRef.current = onRecordingChange
+  })
+
+  useEffect(() => {
+    onRecordingChangeRef.current?.(recording)
+  }, [recording])
 
   // 카메라와 MediaPipe 준비, 검출 루프
   useEffect(() => {
@@ -102,8 +114,24 @@ export default function CaptureView() {
       }
       const fps = measureFps(frames)
       const capture = toCapture({ fps, width: video.videoWidth, height: video.videoHeight, frames })
-      // 촬영을 시작할 때 고정한 단어 번호로 담는다
-      setRequest({ wordId: rec.wordId, capture })
+      // 촬영을 시작할 때의 단어로 보낸다 (촬영 중에 단어를 바꿔도 섞이지 않게)
+      const captured = { wordId: rec.wordId, capture }
+      setRequest(captured)
+      onCapturedRef.current?.(captured)
+    }
+
+    function failDetection(err) {
+      console.error('키포인트 검출 오류', err?.name ?? err)
+      const rec = recRef.current
+      rec.active = false
+      clearTimeout(rec.timer)
+      setRecording(false)
+      stopStream()
+      landmarkersRef.current?.hand.close()
+      landmarkersRef.current?.pose.close()
+      landmarkersRef.current = null
+      setStatus('error')
+      setErrorMessage('키포인트 검출 중 오류가 났어요. 페이지를 새로고침해 주세요.')
     }
 
     function loop() {
@@ -112,8 +140,15 @@ export default function CaptureView() {
       if (video && lm && video.readyState >= 2 && video.currentTime !== lastVideoTime) {
         lastVideoTime = video.currentTime
         const now = performance.now()
-        const handResult = lm.hand.detectForVideo(video, now)
-        const poseResult = lm.pose.detectForVideo(video, now)
+        let handResult, poseResult
+        try {
+          handResult = lm.hand.detectForVideo(video, now)
+          poseResult = lm.pose.detectForVideo(video, now)
+        } catch (err) {
+          // 검출이 실패하면 루프를 멈추고 오류 화면으로 (그대로 두면 새로고침 전까지 촬영이 안 됨)
+          failDetection(err)
+          return
+        }
         drawResults(handResult, poseResult)
 
         const rec = recRef.current
@@ -194,7 +229,7 @@ export default function CaptureView() {
       lastT: -Infinity,
       frames: [],
       timer,
-      wordId: wordId.trim(), // 촬영 중에 입력칸이 바뀌어도 이 값으로 저장
+      wordId,
     }
     setRecording(true)
   }
@@ -230,18 +265,14 @@ export default function CaptureView() {
       </div>
 
       <div className="controls">
-        <label>
-          단어 ID{' '}
-          <input value={wordId} onChange={(e) => setWordId(e.target.value)} size={6} disabled={recording} />
-        </label>
         {!recording ? (
-          <button onClick={startRecording} disabled={status !== 'ready' || !wordId.trim()}>
+          <button onClick={startRecording} disabled={status !== 'ready' || disabled || !wordId}>
             촬영 시작
           </button>
         ) : (
           <button onClick={stopRecording}>촬영 종료</button>
         )}
-        <button onClick={downloadJson} disabled={!request}>
+        <button className="secondary" onClick={downloadJson} disabled={!request || recording}>
           키포인트 JSON 저장
         </button>
       </div>
@@ -249,18 +280,23 @@ export default function CaptureView() {
       {notice && <p className="notice">{notice}</p>}
 
       {summary && (
-        <dl className="summary">
-          <dt>프레임</dt>
-          <dd>{summary.frames}개 ({summary.seconds}초, {summary.fps}fps)</dd>
-          <dt>손 검출</dt>
-          <dd>{summary.handRatio}% 프레임</dd>
-          <dt>양 어깨 검출</dt>
-          <dd>{summary.shoulderRatio}% 프레임</dd>
-          <dt>영상 크기</dt>
-          <dd>
-            {summary.width}×{summary.height}
-          </dd>
-        </dl>
+        <details className="summary-box">
+          <summary>
+            촬영 정보: 프레임 {summary.frames}개, 손 검출 {summary.handRatio}%
+          </summary>
+          <dl className="summary">
+            <dt>프레임</dt>
+            <dd>{summary.frames}개 ({summary.seconds}초, {summary.fps}fps)</dd>
+            <dt>손 검출</dt>
+            <dd>{summary.handRatio}% 프레임</dd>
+            <dt>양 어깨 검출</dt>
+            <dd>{summary.shoulderRatio}% 프레임</dd>
+            <dt>영상 크기</dt>
+            <dd>
+              {summary.width}×{summary.height}
+            </dd>
+          </dl>
+        </details>
       )}
     </section>
   )

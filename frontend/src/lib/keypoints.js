@@ -62,8 +62,10 @@ export function toJudgeRequest({ wordId, sessionId, capture }) {
 }
 
 // 첫 프레임과 마지막 프레임 사이 간격으로 fps 계산 (첫 프레임 t가 0이 아닐 수 있음)
+// 프레임이 2개 이상이면 최소 1. 반올림해서 0이 되면 서버가 400을 돌려주기 때문
 export function measureFps(frames) {
   if (frames.length < 2) return 0
   const spanS = (frames[frames.length - 1].t - frames[0].t) / 1000
-  return spanS > 0 ? Math.round((frames.length - 1) / spanS) : 0
+  if (spanS <= 0) return 1
+  return Math.max(1, Math.round((frames.length - 1) / spanS))
 }

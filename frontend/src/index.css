@@ -5,6 +5,8 @@
   --border: #e5e7eb;
   --accent: #2563eb;
   --danger: #dc2626;
+  --ok: #16a34a;
+  --warn: #b45309;
 
   font-family: system-ui, 'Segoe UI', 'Malgun Gothic', sans-serif;
   color: var(--text);
@@ -42,6 +44,9 @@ h1 {
   border-radius: 8px;
   overflow: hidden;
   aspect-ratio: 16 / 9;
+  /* 창 높이가 낮아도 버튼과 결과가 같이 보이게 영상 높이를 화면의 55%까지로 */
+  max-width: calc(55vh * 16 / 9);
+  margin: 0 auto;
 }
 
 /* 화면만 거울처럼 보이게 한다. 키포인트 좌표는 반전 전 원본 그대로 */
@@ -96,11 +101,6 @@ h1 {
   margin-top: 12px;
 }
 
-.controls input {
-  padding: 6px 8px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-}
 
 button {
   padding: 8px 14px;
@@ -112,19 +112,38 @@ button {
   cursor: pointer;
 }
 
+button.secondary {
+  background: #fff;
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
 button:disabled {
   background: #9ca3af;
+  color: #fff;
+  box-shadow: none;
   cursor: not-allowed;
+}
+
+.summary-box {
+  margin-top: 12px;
+  padding: 8px 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.summary-box > summary {
+  cursor: pointer;
 }
 
 .summary {
   display: grid;
   grid-template-columns: max-content 1fr;
   gap: 4px 16px;
-  margin-top: 16px;
-  padding: 12px 16px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  margin: 8px 0 4px;
+  color: var(--text);
 }
 
 .summary dt {
@@ -137,5 +156,142 @@ button:disabled {
 
 .notice {
   margin-top: 12px;
-  color: #b45309;
+  color: var(--warn);
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.mock-tag {
+  color: var(--warn);
+}
+
+/* 단어 고르기 */
+.word-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.word-picker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+
+.word-picker select {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font: inherit;
+}
+
+.current-word {
+  margin: 0;
+  font-size: 1.75rem;
+  font-weight: 700;
+}
+
+.notice-box {
+  margin-top: 16px;
+  padding: 12px 16px;
+  border: 1px solid #fcd34d;
+  border-radius: 8px;
+  background: #fffbeb;
+}
+
+.notice-box p {
+  margin: 0 0 4px;
+}
+
+.word-picker.notice-box {
+  display: block;
+  margin-top: 0;
+}
+
+.judging {
+  margin-top: 16px;
+  color: var(--muted);
+}
+
+/* 판정 결과 */
+.result {
+  margin-top: 16px;
+  padding: 16px;
+  border: 2px solid var(--border);
+  border-radius: 8px;
+}
+
+.result-correct {
+  border-color: var(--ok);
+}
+
+.result-wrong {
+  border-color: var(--danger);
+}
+
+.result-hold {
+  border-color: #fcd34d;
+}
+
+.result h2 {
+  margin: 0 0 8px;
+  font-size: 1.25rem;
+}
+
+.result-hold-text {
+  margin: 0 0 12px;
+  color: var(--warn);
+}
+
+.result-items {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+}
+
+.result-item {
+  padding: 12px;
+  border-radius: 8px;
+  background: #f9fafb;
+}
+
+.result-item p {
+  margin: 4px 0 0;
+}
+
+.result-item-head {
+  display: flex;
+  justify-content: space-between;
+  font-weight: 600;
+}
+
+.verdict-correct .verdict {
+  color: var(--ok);
+}
+
+.verdict-wrong .verdict {
+  color: var(--danger);
+}
+
+.verdict-hold .verdict {
+  color: var(--warn);
+}
+
+.arrow {
+  font-size: 3rem;
+  line-height: 1;
+  text-align: center;
+  color: var(--danger);
+}
+
+.score,
+.result-meta {
+  color: var(--muted);
+  font-size: 0.85rem;
 }

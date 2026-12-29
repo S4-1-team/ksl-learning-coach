@@ -11,9 +11,16 @@ React + Vite 웹앱입니다.
 
 | 경로 | 내용 |
 | --- | --- |
+| `src/App.jsx` | 전체 흐름: 단어 고르기 → 촬영 → 판정 요청 → 결과 |
 | `src/components/CaptureView.jsx` | 웹캠 촬영 화면 (키포인트 추출, 촬영, JSON 저장) |
+| `src/components/WordPicker.jsx` | 단어 목록에서 연습할 단어 고르기 |
+| `src/components/ResultView.jsx` | 판정 결과 (수형·수위 맞음/틀림/보류, 방향 화살표) |
 | `src/lib/keypoints.js` | MediaPipe 결과 → API 명세 형식 변환 |
 | `src/lib/landmarkers.js` | Hand / Pose Landmarker 준비 |
+| `src/lib/allOrClose.js` | 모델 둘 중 하나가 실패하면 바로 오류, 만들어진 쪽은 닫기 |
+| `src/lib/api.js` | 서버 API 호출 (단어 목록, 판정 요청, 오류 처리) |
+| `src/lib/mockApi.js` | 서버 없이 쓰는 가짜 응답 |
+| `src/lib/messages.js` | 서버가 준 코드 → 화면 문장 |
 | `src/policy/` | 추천 정책 P1~P3 (게스트 추천은 브라우저에서 실행) |
 
 ## 처음 한 번만: 설치
@@ -29,9 +36,21 @@ npm install
 
 ## 실행
 
+서버 없이 화면만 볼 때 (가짜 판정 응답):
+
 ```bash
-npm run dev
+npm run dev:mock
 ```
+
+- 촬영할 때마다 맞음, 틀림(수형, 수위 방향 4가지), 보류 5종이 차례로 나옵니다.
+
+서버와 같이 볼 때:
+
+1. 프로젝트 맨 위 폴더에서 서버를 켭니다. (`server/README.md`)
+2. 다른 터미널의 `frontend` 폴더에서 `npm run dev`
+3. `/api` 요청은 Vite가 서버(`127.0.0.1:8000`)로 넘겨 줍니다. (`vite.config.js`)
+
+공통:
 
 - 브라우저에서 http://localhost:5173 을 열고 카메라 권한을 허용합니다.
 - 처음 열 때 MediaPipe 모델을 인터넷에서 받아서 몇 초 걸립니다.
