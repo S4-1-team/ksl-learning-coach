@@ -25,6 +25,7 @@ if __package__ in (None, ""):  # python ml/judge/fit.py 로 실행할 때
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from eval.metrics import compute_metrics  # noqa: E402
+from eval.split import SPLITS  # noqa: E402
 from judge.baseline_a import THRESHOLD_QUANTILE, UNCERTAIN_MARGIN, fit_threshold, judge  # noqa: E402
 
 ELEMENTS = ("shape", "position")
@@ -37,7 +38,7 @@ def load_samples(data_dir):
     """index.csv → [{word, signer, raw}]. 한 행이라도 test인 촬영자는 모두 뺀다.
 
     split이 전부 비어 있으면 모두 쓴다. 일부만 비어 있으면 ValueError (나눈 뒤에 단어를 더 변환한 경우라,
-    그대로 쓰면 test 촬영자의 새 행이 섞인다).
+    그대로 쓰면 test 촬영자의 새 행이 섞인다). train, val, test가 아닌 값도 ValueError (오타를 test가 아닌 것으로 읽지 않게).
     """
     data_dir = Path(data_dir)
     with open(data_dir / "index.csv", newline="", encoding="utf-8-sig") as f:
@@ -45,6 +46,9 @@ def load_samples(data_dir):
     splits = [(r.get("split") or "").strip() for r in rows]
     if any(splits) and not all(splits):
         raise ValueError(f"index.csv의 split이 {splits.count('')}개 행에서 비어 있음. ml/eval/split.py를 다시 돌려야 함")
+    unknown = sorted(set(splits) - {"", *SPLITS})
+    if unknown:
+        raise ValueError(f"index.csv의 split에 알 수 없는 값이 있음: {', '.join(unknown)} (쓸 수 있는 값: {', '.join(SPLITS)})")
     test = {r["signer_id"] for r, split in zip(rows, splits) if split == "test"}
     samples = []
     for r in rows:
@@ -111,7 +115,10 @@ def verdicts(distance, thresholds):
 
 
 def evaluate(same, other, tags, q=THRESHOLD_QUANTILE):
-    """촬영자를 한 명씩 빼고 임계값을 정해 그 사람을 판정한다. 촬영자가 3명보다 적으면 None."""
+    """촬영자를 한 명씩 빼고 임계값을 정해 그 사람을 판정한다. 촬영자가 3명보다 적으면 None.
+
+    시범 영상을 쓸 수 없는 쌍(BAD_REFERENCE)은 사용자 동작과 상관없으므로 모든 지표에서 뺀다.
+    """
     signers = sorted({p["user"] for p in same} | {p["ref"] for p in same})
     truth, pred = {e: [] for e in ELEMENTS}, {e: [] for e in ELEMENTS}
     for s in signers:
@@ -120,7 +127,7 @@ def evaluate(same, other, tags, q=THRESHOLD_QUANTILE):
             continue
         th = fit(rest, q)
         for p in same + other:
-            if p["user"] != s:
+            if p["user"] != s or p["reason"] == "BAD_REFERENCE":
                 continue
             v = verdicts(p["distance"], th)
             for e in ELEMENTS:
