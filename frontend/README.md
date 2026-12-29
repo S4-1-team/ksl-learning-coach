@@ -18,9 +18,10 @@ React + Vite 웹앱입니다.
 | `src/lib/keypoints.js` | MediaPipe 결과 → API 명세 형식 변환 |
 | `src/lib/landmarkers.js` | Hand / Pose Landmarker 준비 |
 | `src/lib/allOrClose.js` | 모델 둘 중 하나가 실패하면 바로 오류, 만들어진 쪽은 닫기 |
-| `src/lib/api.js` | 서버 API 호출 (단어 목록, 판정 요청, 오류 처리) |
+| `src/lib/api.js` | 서버 API 호출 (단어 목록, 판정 요청, 오류 처리, 응답 10초 제한) |
 | `src/lib/mockApi.js` | 서버 없이 쓰는 가짜 응답 |
 | `src/lib/messages.js` | 서버가 준 코드 → 화면 문장 |
+| `src/lib/framing.js` | 촬영 전 자리 안내 (어깨 너비 기준) |
 | `src/policy/` | 추천 정책 P1~P3 (게스트 추천은 브라우저에서 실행) |
 
 ## 처음 한 번만: 설치

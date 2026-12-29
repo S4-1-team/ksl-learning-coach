@@ -51,7 +51,6 @@ function ResultItem({ name, item }) {
         </div>
       )}
       <p>{item.text}</p>
-      {item.score != null && <p className="score">유사도 {Math.round(item.score * 100)}%</p>}
     </div>
   )
 }
