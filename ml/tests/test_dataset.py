@@ -5,9 +5,11 @@ from collections import Counter
 import numpy as np
 import pytest
 
+import model_b.dataset as dataset_module
 from judge.aihub import save_npz
+from judge.baseline_a import MIN_FRAMES
 from judge.preprocess import preprocess_sequence, resample_sequence
-from model_b.dataset import build_dataset, format_report, load_index, main
+from model_b.dataset import build_dataset, format_report, load_index, main, position_distance
 from synth import H, W, make_sign
 from synthesis.generate import KINDS
 
@@ -59,7 +61,7 @@ def assert_same(a, b):
 def test_pairs_splits_and_labels(tmp_path):
     samples, report = build_dataset(write_data(tmp_path, takes=(1, 2)), seed=0)
     assert len(samples) == 2 * 4 * 2 * len(KINDS)  # 단어 × 촬영자 × take × 종류
-    assert not report["skipped"] and not report["no_ref"]
+    assert not any(report.values())
     for s in samples:
         assert s["ref_signer"] != s["user_signer"]
         assert SIGNERS[s["ref_signer"]] == "train"
@@ -143,7 +145,92 @@ def test_no_other_train_signer_is_reported(tmp_path):
     samples, report = build_dataset(root, seed=0)
     assert {s["split"] for s in samples} == {"val"}
     assert report["no_ref"] == {("w01", "train"): 1}
+    assert not report["unfit_ref"]
     assert "w01 (train): 1" in format_report(samples, report)
+
+
+def hide(frames, part, keep):
+    """앞의 keep 프레임만 남기고 손("hand") 또는 왼쪽 어깨("shoulder")를 안 보이게."""
+    for f in frames[keep:]:
+        if part == "hand":
+            f["hands"] = []
+        else:
+            f["body"] = {**f["body"], "l_shoulder": [0.625, 0.55, -0.2, 0.1]}
+    return frames
+
+
+BAD_REFS = {
+    "no_hand": lambda: hide(make_sign(), "hand", 0),
+    "no_shoulder": lambda: hide(make_sign(), "shoulder", 0),
+    "few_position_frames": lambda: hide(make_sign(), "shoulder", MIN_FRAMES - 1),
+    "other_hand": lambda: make_sign(hand="l", path=lambda t: (0.55 + 0.05 * t, 0.45 - 0.1 * t)),
+}
+
+
+@pytest.mark.parametrize("bad", BAD_REFS)
+def test_unfit_ref_is_never_paired(tmp_path, bad):
+    root = write_data(tmp_path, words=("w01",))
+    save_npz(root / "w01" / "s02_1.npz", preprocess_sequence(BAD_REFS[bad](), W, H))
+    samples, report = build_dataset(root, seed=0, repeats=5)
+    assert {s["user_signer"] for s in samples} == {"s03", "s04"}
+    assert {s["ref_signer"] for s in samples} == {"s01"}
+    # s01은 남은 시범이 s02뿐. s02는 손이 없거나 s01과 다르면 맞는 시범이 없고, 어깨만 안 보이면 합성에서 빠진다
+    both_out = bad in ("no_hand", "other_hand")
+    assert report["unfit_ref"] == {("w01", "train"): 2 if both_out else 1}
+    assert report["skipped"] == ({} if both_out else {("w01", k): 5 for k in KINDS})
+    assert not report["no_ref"]
+    assert f"맞는 시범이 없어 빠진 영상 {2 if both_out else 1}개" in format_report(samples, report)
+
+
+def test_ref_with_min_position_frames_is_used(tmp_path):
+    root = write_data(tmp_path, words=("w01",))
+    save_npz(root / "w01" / "s02_1.npz", preprocess_sequence(hide(make_sign(), "shoulder", MIN_FRAMES), W, H))
+    samples, report = build_dataset(root, seed=0)
+    assert {s["ref_signer"] for s in samples if s["user_signer"] == "s01"} == {"s02"}
+    assert not report["unfit_ref"]
+
+
+def low_user_data(root):
+    """val 사용자의 손이 시범보다 어깨 너비의 0.3배 낮은 데이터 (다른 차이는 없음)."""
+    root = write_data(root, words=("w01",), signers={"s01": "train", "s03": "val"})
+    drop = 0.3 * 0.25 * W / H  # 어깨 너비 0.25(가로 비율) → 세로 비율
+    for signer, dy in (("s01", 0.0), ("s03", drop)):
+        frames = make_sign(path=lambda t: (0.45 - 0.05 * t, 0.45 - 0.1 * t + dy))
+        save_npz(root / "w01" / f"{signer}_1.npz", preprocess_sequence(frames, W, H))
+    return root
+
+
+def test_position_error_is_farther_than_original(tmp_path):
+    root = low_user_data(tmp_path)
+    samples, report = build_dataset(root, seed=0, repeats=40)
+    with np.load(root / "w01" / "s03_1.npz") as d:
+        original = {k: d[k] for k in ("position", "position_valid")}
+    wrong = [s for s in samples if s["position_label"] == "wrong"]
+    assert len(wrong) == 80 and not report["not_farther"]
+    for s in wrong:
+        before = position_distance(original, s["ref"], 1)
+        assert before == pytest.approx(0.3, abs=1e-4)
+        assert position_distance(s["user"], s["ref"], 1) > before
+    assert_same(samples, build_dataset(root, seed=0, repeats=40)[0])  # 다시 뽑아도 재현된다
+
+
+def test_position_error_never_farther_is_skipped_and_counted(tmp_path, monkeypatch):
+    root = low_user_data(tmp_path)
+    # 한 번만 뽑으면 시범에 가까워지는 표본이 있다 = 위 테스트가 다시 뽑기를 실제로 거친다
+    monkeypatch.setattr(dataset_module, "MAX_POSITION_DRAWS", 1)
+    samples, report = build_dataset(root, seed=0, repeats=40)
+    lost = report["not_farther"]
+    assert set(lost) == {("w01", "position"), ("w01", "both")}
+    assert not report["skipped"] and len(samples) == 160 - sum(lost.values())
+    assert f"멀어지지 않아 빠진 표본 {sum(lost.values())}개" in format_report(samples, report)
+
+
+def test_position_distance_uses_frames_valid_in_both():
+    user = {"position": np.zeros((4, 2, 2)), "position_valid": np.array([[0, 1], [0, 1], [0, 1], [0, 0]], bool)}
+    ref = {"position": np.zeros((4, 2, 2)), "position_valid": np.array([[1, 0], [1, 1], [1, 1], [1, 1]], bool)}
+    ref["position"][:, 1, 0] = [9.0, 1.0, 2.0, 9.0]
+    assert position_distance(user, ref, 1) == 1.5
+    assert np.isnan(position_distance(user, ref, 0))
 
 
 @pytest.mark.parametrize("empty", ["", "  "])

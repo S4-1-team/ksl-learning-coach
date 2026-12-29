@@ -3,7 +3,12 @@
 - 입력: judge/aihub.py가 만든 data/processed (index.csv + npz, 형식은 docs/data-format.md).
   split은 미리 채워 둔다 (eval/split.py). 빈 행이 하나라도 있으면 ValueError
 - 사용자 동작: 영상마다 synthesis.generate()로 normal, shape, position, both를 만든다 (원본은 그대로 쓰지 않음)
-- 시범 동작: 같은 단어를 한 다른 촬영자의 원본. 어느 split의 표본이든 시범은 train 촬영자에서만 고른다
+- 시범 동작: 같은 단어를 한 다른 촬영자의 원본. 어느 split의 표본이든 시범은 train 촬영자에서만 고른다.
+  판정할 손이 없거나 그 손의 수위 프레임이 MIN_FRAMES보다 적은 영상은 시범으로 쓰지 않고,
+  판정할 손(active_hands)이 사용자 영상과 같은 시범만 짝짓는다
+- 수위 오류(position, both): 촬영자마다 손 위치가 달라서, 옮긴 손이 오히려 시범에 가까워질 수 있다.
+  그러면 라벨이 틀리므로 원본보다 시범에서 멀어질 때까지 다시 뽑는다 (MAX_POSITION_DRAWS번까지).
+  기준선 A의 임계값으로 거르면 A에 유리한 데이터가 되므로 쓰지 않는다
 - 표본의 split은 사용자 촬영자의 split을 따른다
 - 사용자와 시범을 따로 32프레임으로 재표본화해 둘 다 돌려준다. 입력 방식(쌍 그대로 / DTW 정렬 후 차이)은
   여기서 정하지 않는다
@@ -30,9 +35,11 @@ if __package__ in (None, ""):  # python ml/model_b/dataset.py 로 실행할 때
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from eval.split import SPLITS  # noqa: E402
-from judge.preprocess import resample_sequence  # noqa: E402
-from synthesis.generate import KINDS, generate  # noqa: E402
+from judge.baseline_a import MIN_FRAMES, active_hands  # noqa: E402
+from judge.preprocess import position_valid, resample_sequence  # noqa: E402
+from synthesis.generate import HAND_NAMES, KINDS, generate  # noqa: E402
 
+MAX_POSITION_DRAWS = 20  # 수위 오류: 원본보다 시범에서 멀어질 때까지 뽑는 횟수 상한
 INDEX_COLUMNS = ("word_id", "signer_id", "take", "split")
 
 
@@ -76,6 +83,36 @@ def _model_input(raw):
     return {k: v.astype(np.float32) if v.dtype.kind == "f" else v for k, v in resample_sequence(raw).items()}
 
 
+def _usable_ref(raw):
+    """시범으로 쓸 수 있는지: 판정할 손이 있고, 그 손마다 수위 프레임이 MIN_FRAMES 이상."""
+    hands = active_hands(raw)
+    return bool(hands) and all(position_valid(raw, k).sum() >= MIN_FRAMES for k in hands)
+
+
+def position_distance(user, ref, k):
+    """재표본화한 두 동작의 k번 손 수위 거리 평균 (어깨 너비 배수). 둘 다 position_valid인 프레임이 없으면 NaN."""
+    ok = user["position_valid"][:, k] & ref["position_valid"][:, k]
+    if not ok.any():
+        return float("nan")
+    return float(np.linalg.norm(user["position"][ok, k] - ref["position"][ok, k], axis=1).mean())
+
+
+def _synthesize(raw, original, ref, kind, rng):
+    """합성 표본 하나 → (사용자 입력, meta). 수위 오류가 끝까지 원본보다 시범에서 멀어지지 않으면 None.
+
+    original: raw를 재표본화한 것. generate()의 ValueError는 그대로 올린다.
+    """
+    for _ in range(MAX_POSITION_DRAWS):
+        out, meta = generate(raw, rng, kind)
+        user = _model_input(out)
+        if meta["position_label"] == "correct":
+            return user, meta
+        k = HAND_NAMES.index(meta["hand"])
+        if position_distance(user, ref, k) > position_distance(original, ref, k):  # NaN이면 거짓
+            return user, meta
+    return None
+
+
 def build_dataset(data_dir, seed=0, repeats=1):
     """data_dir의 모든 영상으로 표본을 만든다. 영상 하나당 최대 repeats × 4종류.
 
@@ -86,39 +123,53 @@ def build_dataset(data_dir, seed=0, repeats=1):
       split, word_id, kind, user_signer, user_take, ref_signer, ref_take
     report:
       skipped: Counter {(word_id, kind): generate()가 ValueError를 내서 빠진 표본 수}
-      no_ref: Counter {(word_id, split): 시범으로 쓸 다른 train 촬영자가 없어 빠진 영상 수}
+      not_farther: Counter {(word_id, kind): 수위 오류가 원본보다 시범에서 멀어지지 않아 빠진 표본 수}
+      no_ref: Counter {(word_id, split): 같은 단어를 한 다른 train 촬영자가 없어 빠진 사용자 영상 수}
+      unfit_ref: Counter {(word_id, split): 다른 train 촬영자는 있지만 쓸 수 있고 판정할 손도 같은 시범이
+        없어 빠진 사용자 영상 수}
     """
     if repeats < 1:
         raise ValueError("repeats는 1 이상이어야 함")
     rows = load_index(data_dir)
     raws = {_key(r): _load_raw(data_dir, r) for r in rows}
-    refs = {k: _model_input(raws[k]) for k in (_key(r) for r in rows if r["split"] == "train")}
+    hands = {k: active_hands(raw) for k, raw in raws.items()}
+    train = [_key(r) for r in rows if r["split"] == "train"]
+    refs = {k: _model_input(raws[k]) for k in train if _usable_ref(raws[k])}
 
-    samples, skipped, no_ref = [], Counter(), Counter()
+    samples, skipped, not_farther, no_ref, unfit_ref = [], Counter(), Counter(), Counter(), Counter()
     for row in rows:
         key = _key(row)
         word, signer, take = key
-        choices = [k for k in refs if k[0] == word and k[1] != signer]
-        if not choices:
+        others = [k for k in train if k[0] == word and k[1] != signer]
+        if not others:
             no_ref[word, row["split"]] += 1
             continue
+        choices = [k for k in others if k in refs and hands[k] == hands[key]]
+        if not choices:
+            unfit_ref[word, row["split"]] += 1
+            continue
+        original = _model_input(raws[key])
         for i in range(repeats):
             ref_key = choices[_rng(seed, *key, i, "ref").integers(len(choices))]
             for kind in KINDS:
                 try:
-                    out, meta = generate(raws[key], _rng(seed, *key, i, kind), kind)
+                    made = _synthesize(raws[key], original, refs[ref_key], kind, _rng(seed, *key, i, kind))
                 except ValueError:
                     skipped[word, kind] += 1
                     continue
+                if made is None:
+                    not_farther[word, kind] += 1
+                    continue
+                user, meta = made
                 samples.append({
-                    "user": _model_input(out),
+                    "user": user,
                     "ref": {k: v.copy() for k, v in refs[ref_key].items()},  # 표본끼리 배열을 나눠 쓰지 않게
                     "shape_label": meta["shape_label"], "position_label": meta["position_label"],
                     "split": row["split"], "word_id": word, "kind": kind,
                     "user_signer": signer, "user_take": take,
                     "ref_signer": ref_key[1], "ref_take": ref_key[2],
                 })
-    return samples, {"skipped": skipped, "no_ref": no_ref}
+    return samples, {"skipped": skipped, "not_farther": not_farther, "no_ref": no_ref, "unfit_ref": unfit_ref}
 
 
 def format_report(samples, report):
@@ -127,13 +178,17 @@ def format_report(samples, report):
     lines = [f"표본 {len(samples)}개"]
     for split in SPLITS:
         lines.append(f"  {split}: " + ", ".join(f"{k} {made[split, k]}" for k in KINDS))
-    skipped = report["skipped"]
-    lines.append(f"합성하지 못해 빠진 표본 {sum(skipped.values())}개")
-    for word in sorted({w for w, _ in skipped}):
-        lines.append(f"  {word}: " + ", ".join(f"{k} {skipped[word, k]}" for k in KINDS if skipped[word, k]))
-    if report["no_ref"]:
-        lines.append(f"시범으로 쓸 다른 train 촬영자가 없어 빠진 영상 {sum(report['no_ref'].values())}개")
-        lines += [f"  {word} ({split}): {n}" for (word, split), n in sorted(report["no_ref"].items())]
+    for name, title in (("skipped", "합성하지 못해 빠진 표본"),
+                        ("not_farther", "수위 오류가 시범에서 멀어지지 않아 빠진 표본")):
+        lost = report[name]
+        lines.append(f"{title} {sum(lost.values())}개")
+        for word in sorted({w for w, _ in lost}):
+            lines.append(f"  {word}: " + ", ".join(f"{k} {lost[word, k]}" for k in KINDS if lost[word, k]))
+    for name, title in (("no_ref", "다른 train 촬영자가 없어 빠진 영상"),
+                        ("unfit_ref", "다른 train 촬영자는 있지만 맞는 시범이 없어 빠진 영상")):
+        lost = report[name]
+        lines.append(f"{title} {sum(lost.values())}개")
+        lines += [f"  {word} ({split}): {n}" for (word, split), n in sorted(lost.items())]
     return "\n".join(lines)
 
 
