@@ -14,6 +14,7 @@ AI Hub 키포인트는 OpenPose 형식(몸 25점, 손 21점, 픽셀 좌표 x·y�
 실행 (프로젝트 맨 위 폴더에서):
     python ml/judge/aihub.py --keypoints 01_real_word_keypoint.zip --labels 01_real_word_morpheme.zip --map word_map.csv
 word_map.csv는 word_id,aihub_id 두 열 (예: w01,WORD0001). 결과는 data/processed/ (docs/data-format.md)
+한 촬영자만 다른 동작을 한 영상은 aihub_exclude.csv에 적어 두면 빼고 변환한다
 """
 import argparse
 import csv
@@ -31,6 +32,7 @@ if __package__ in (None, ""):  # python ml/judge/aihub.py 로 실행할 때
 
 from judge.preprocess import preprocess_sequence, resample_sequence  # noqa: E402
 
+EXCLUDE_FILE = Path(__file__).with_name("aihub_exclude.csv")  # 쓰지 않을 영상: word_id,signer_id,reason
 FPS = 30
 ANGLE = "F"  # 5각도 중 정면만 쓴다 (웹캠과 같은 방향)
 
@@ -143,11 +145,12 @@ def save_npz(path, raw):
     np.savez_compressed(path, **{k: v.astype(np.float32) if v.dtype.kind == "f" else v for k, v in out.items()})
 
 
-def convert(keypoint_zips, label_zip, word_map, out_dir):
+def convert(keypoint_zips, label_zip, word_map, out_dir, exclude=()):
     """word_map {word_id: aihub_id}의 영상을 npz로 저장하고 index.csv를 갱신한다.
 
     반환: (저장한 영상 수, 빠진 것). 빠진 것은 zip에 없으면 "w01", 촬영자 한 명의 라벨에
     동작 구간이 없거나 프레임이 없어 건너뛰었으면 "w01/s02".
+    exclude의 (word_id, signer_id)는 저장하지 않고, 전에 저장한 것이 있으면 지운다.
     """
     out_dir = Path(out_dir)
     spans = load_spans(label_zip) if label_zip else {}
@@ -167,6 +170,11 @@ def convert(keypoint_zips, label_zip, word_map, out_dir):
                 for signer in kz.signers(aihub_id):
                     missing.discard(word_id)
                     signer_id = f"s{int(signer):02d}"
+                    npz = out_dir / word_id / f"{signer_id}_1.npz"
+                    if (word_id, signer_id) in exclude:
+                        rows.pop((word_id, signer_id, "1"), None)
+                        npz.unlink(missing_ok=True)
+                        continue
                     span = spans.get((aihub_id.upper(), signer))
                     if label_zip and span is None:  # 구간을 모르면 준비·마무리 동작까지 섞이므로 쓰지 않는다
                         skipped.append(f"{word_id}/{signer_id}")
@@ -175,7 +183,7 @@ def convert(keypoint_zips, label_zip, word_map, out_dir):
                     if not frames:
                         skipped.append(f"{word_id}/{signer_id}")
                         continue
-                    save_npz(out_dir / word_id / f"{signer_id}_1.npz", to_raw(frames))
+                    save_npz(npz, to_raw(frames))
                     old = rows.get((word_id, signer_id, "1"), {})
                     rows[word_id, signer_id, "1"] = {
                         **{c: old.get(c, "") for c in extra},
@@ -200,15 +208,24 @@ def load_word_map(path):
         return {r["word_id"].strip(): r["aihub_id"].strip().upper() for r in csv.DictReader(f) if r["word_id"].strip()}
 
 
+def load_exclude(path):
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        return {(r["word_id"].strip(), r["signer_id"].strip()) for r in csv.DictReader(f) if r["word_id"].strip()}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="AI Hub 키포인트 zip → 전처리 결과(npz)")
     ap.add_argument("--keypoints", nargs="+", required=True, help="NN_real_word_keypoint.zip (여러 개 가능)")
     ap.add_argument("--labels", help="01_real_word_morpheme.zip (있으면 동작 구간만 자른다)")
     ap.add_argument("--map", required=True, help="word_id,aihub_id 열이 있는 CSV")
     ap.add_argument("--out", default="data/processed")
+    ap.add_argument("--exclude", default=EXCLUDE_FILE, help="쓰지 않을 영상 목록 CSV (기본: aihub_exclude.csv)")
     a = ap.parse_args(argv)
-    done, missing = convert(a.keypoints, a.labels, load_word_map(a.map), a.out)
+    exclude = load_exclude(a.exclude)
+    done, missing = convert(a.keypoints, a.labels, load_word_map(a.map), a.out, exclude)
     print(f"영상 {done}개 저장: {a.out}")
+    if exclude:
+        print("다른 동작이라 쓰지 않는 영상:", ", ".join("/".join(e) for e in sorted(exclude)))
     if missing:
         print("빠진 것 (단어만 = zip에 없음, 단어/촬영자 = 동작 구간 없음):", ", ".join(missing))
 
