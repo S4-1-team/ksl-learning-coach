@@ -6,3 +6,55 @@ React + Vite 웹앱입니다.
 - 판정 요청 전송과 결과 표시(맞음 / 틀림 / 보류, 수위 방향 안내)
 - 게스트 기록은 브라우저(localStorage)에 저장
 - 웹캠 루프는 state 대신 ref로 처리
+
+## 폴더
+
+| 경로 | 내용 |
+| --- | --- |
+| `src/components/CaptureView.jsx` | 웹캠 촬영 화면 (키포인트 추출, 촬영, JSON 저장) |
+| `src/lib/keypoints.js` | MediaPipe 결과 → API 명세 형식 변환 |
+| `src/lib/landmarkers.js` | Hand / Pose Landmarker 준비 |
+| `src/policy/` | 추천 정책 P1~P3 (게스트 추천은 브라우저에서 실행) |
+
+## 처음 한 번만: 설치
+
+Node.js **24.21.0**이 필요합니다. (`node -v`로 확인, 버전은 `.nvmrc`에 적혀 있음)
+
+명령어는 **`frontend` 폴더**에서 실행합니다. (맥, 윈도우 같음)
+
+```bash
+cd frontend
+npm install
+```
+
+## 실행
+
+```bash
+npm run dev
+```
+
+- 브라우저에서 http://localhost:5173 을 열고 카메라 권한을 허용합니다.
+- 처음 열 때 MediaPipe 모델을 인터넷에서 받아서 몇 초 걸립니다.
+- 끄기: `Ctrl + C`
+
+## 테스트
+
+```bash
+npm test
+```
+
+## 키포인트 형식
+
+`docs/api-spec.md` 4절을 따릅니다.
+
+- `body`: 몸 7점을 이름 키로, 값은 `[x, y, z, visibility]`. 사람을 못 찾으면 키 7개 모두 `null`
+- `hands`: 찾은 손만 `{ points: 21점 [x, y, z], score }` 목록. 좌우 라벨은 보내지 않음 (서버가 정함)
+- 화면은 거울처럼 보여 주지만, 좌표는 반전 전 원본
+- 좌표는 소수점 4자리, `t`는 촬영 시작 후 밀리초
+
+## 주의
+
+- 웹캠 영상은 서버로 보내지도, 저장하지도 않습니다. 키포인트만 다룹니다.
+- 촬영 화면의 "키포인트 JSON 저장"으로 받은 파일은 저장소에 올리지 않습니다.
+- MediaPipe WASM과 모델은 지금은 CDN에서 받습니다. (저장소에 둘지는 미정)
+- `data/` 이름의 폴더는 `.gitignore`에 막혀 있으니 소스 폴더 이름으로 쓰지 않습니다.
