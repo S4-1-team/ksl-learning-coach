@@ -199,6 +199,23 @@ def test_coordinate_slightly_outside_screen_is_allowed(place, value):
     judge_ok(request_with_coordinate(place, value))
 
 
+def request_with_hand_score(value):
+    """첫 프레임의 손 score만 value로 바꾼 요청."""
+    body = make_request()
+    body["capture"]["frames"][0]["hands"][0]["score"] = value
+    return body
+
+
+@pytest.mark.parametrize("value", [0, 1])
+def test_hand_score_boundary_is_allowed(value):
+    judge_ok(request_with_hand_score(value))
+
+
+@pytest.mark.parametrize("value", [-0.1, 1.1])
+def test_hand_score_out_of_range(value):
+    assert_error(post(request_with_hand_score(value)), 400, "INVALID_FRAMES")
+
+
 def test_missing_session_id():
     body = make_request()
     del body["session_id"]

@@ -19,7 +19,7 @@ BodyPoint = Annotated[list[Coordinate], Field(min_length=4, max_length=4)]  # [x
 
 class Hand(BaseModel):
     points: Annotated[list[HandPoint], Field(min_length=21, max_length=21)]
-    score: Number
+    score: Annotated[Number, Field(ge=0, le=1)]
 
 
 class Body(BaseModel):
