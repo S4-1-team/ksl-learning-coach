@@ -54,8 +54,14 @@ test('서버가 제한 시간 안에 응답하지 않으면 TIMEOUT', async () =
   assert.ok(Date.now() - started < 1000)
 })
 
-test('응답이 오면 제한 시간 타이머는 정리됨 (요청이 끝난 뒤 오류 없음)', async () => {
-  const body = await requestJson('/api/v1/words', undefined, reply(200, { words: [] }), 30)
+test('응답이 오면 제한 시간 타이머는 정리됨 (요청이 끝난 뒤 끊기지 않음)', async () => {
+  let signal
+  const fetchImpl = async (path, options) => {
+    signal = options.signal
+    return reply(200, { words: [] })()
+  }
+  const body = await requestJson('/api/v1/words', undefined, fetchImpl, 30)
   assert.deepEqual(body, { words: [] })
-  await new Promise((r) => setTimeout(r, 50))
+  await new Promise((r) => setTimeout(r, 60))
+  assert.equal(signal.aborted, false)
 })

@@ -55,9 +55,14 @@ export default function App() {
     }
   }
 
-  function handleRecordingChange(isRecording) {
-    setRecording(isRecording)
-    if (isRecording) setJudge({ status: 'idle' }) // 새로 촬영하면 이전 결과는 지운다
+  // 카운트다운·촬영 중에는 단어를 잠근다
+  function handleRecordingChange(isBusy) {
+    setRecording(isBusy)
+  }
+
+  // 실제 촬영이 시작되면 이전 결과를 지운다 (카운트다운을 취소하면 결과가 남음)
+  function handleRecordingStart() {
+    setJudge({ status: 'idle' })
   }
 
   function retry() {
@@ -100,6 +105,7 @@ export default function App() {
           disabled={judge.status === 'judging'}
           onCaptured={sendJudge}
           onRecordingChange={handleRecordingChange}
+          onRecordingStart={handleRecordingStart}
         />
       </div>
 

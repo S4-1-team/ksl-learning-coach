@@ -27,7 +27,7 @@ const BODY_LINES = [
 ]
 const BODY_INDEXES = [0, 11, 12, 13, 14, 15, 16]
 
-export default function CaptureView({ wordId, disabled = false, onCaptured, onRecordingChange }) {
+export default function CaptureView({ wordId, disabled = false, onCaptured, onRecordingChange, onRecordingStart }) {
   const videoRef = useRef(null)
   const canvasRef = useRef(null)
   const landmarkersRef = useRef(null)
@@ -35,6 +35,7 @@ export default function CaptureView({ wordId, disabled = false, onCaptured, onRe
   // 웹캠 루프(아래 effect) 안에서 최신 콜백을 부르기 위해 ref에 담아 둔다
   const onCapturedRef = useRef(onCaptured)
   const onRecordingChangeRef = useRef(onRecordingChange)
+  const onRecordingStartRef = useRef(onRecordingStart)
   const countdownTimerRef = useRef(0)
 
   const [status, setStatus] = useState('loading') // loading | ready | error
@@ -48,6 +49,7 @@ export default function CaptureView({ wordId, disabled = false, onCaptured, onRe
   useEffect(() => {
     onCapturedRef.current = onCaptured
     onRecordingChangeRef.current = onRecordingChange
+    onRecordingStartRef.current = onRecordingStart
   })
 
   // 카운트다운도 촬영 중으로 본다 (그동안 단어를 못 바꾸게)
@@ -230,9 +232,8 @@ export default function CaptureView({ wordId, disabled = false, onCaptured, onRe
     }
   }, [])
 
+  // 카운트다운 중에는 이전 결과와 촬영 요약을 그대로 둔다 (취소하면 그대로 남게)
   function startCountdown() {
-    setRequest(null)
-    setNotice('')
     let left = COUNTDOWN_S
     setCountdown(left)
     countdownTimerRef.current = setInterval(() => {
@@ -253,6 +254,10 @@ export default function CaptureView({ wordId, disabled = false, onCaptured, onRe
   }
 
   function startRecording() {
+    // 실제 촬영이 시작될 때 이전 촬영과 결과를 지운다
+    setRequest(null)
+    setNotice('')
+    onRecordingStartRef.current?.()
     // 영상 프레임이 멈춰도 최대 길이에서 끝나도록 타이머를 따로 둔다
     const timer = setTimeout(() => recRef.current.finish?.(), MAX_MS)
     recRef.current = {
@@ -300,7 +305,12 @@ export default function CaptureView({ wordId, disabled = false, onCaptured, onRe
             {countdown}
           </p>
         )}
-        {status === 'ready' && !recording && framing && <p className="framing">{framing}</p>}
+        {/* 자리 안내는 화면 읽기 프로그램도 읽을 수 있게 항상 두고 내용만 바꾼다 */}
+        {status === 'ready' && !recording && (
+          <p className="framing" role="status" aria-live="polite">
+            {framing}
+          </p>
+        )}
       </div>
 
       <div className="controls">
