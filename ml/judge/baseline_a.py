@@ -142,8 +142,8 @@ def judge(user_raw, ref_raw, thresholds=None):
     hands = active_hands(ref_raw)
     if not hands:
         raise ValueError("시범 동작에서 손이 충분히 보이지 않음")
-    if any(position_valid(ref_raw, k).sum() == 0 for k in hands):
-        raise ValueError("시범 동작에서 어깨와 손이 함께 보이는 프레임이 없음")
+    if any(position_valid(ref_raw, k).sum() < MIN_FRAMES for k in hands):
+        raise ValueError(f"시범 동작에서 어깨와 손이 함께 보이는 프레임이 {MIN_FRAMES}개보다 적음")
 
     reason = _hold_reason(user_raw, hands)
     if reason:

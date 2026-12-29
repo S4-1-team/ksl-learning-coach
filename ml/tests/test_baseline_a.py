@@ -3,7 +3,7 @@ import copy
 import numpy as np
 import pytest
 
-from judge.baseline_a import dtw, fit_threshold, judge, score_from_distance
+from judge.baseline_a import MIN_FRAMES, dtw, fit_threshold, judge, score_from_distance
 from judge.preprocess import preprocess_sequence
 from synth import H, W, make_sign
 
@@ -121,6 +121,19 @@ def test_no_direction_when_errors_cancel_out():
     user = raw(make_sign(n=40, path=lambda t: (0.45 + (0.2 if t < 0.5 else -0.2), 0.45)))
     r = judge(user, ref)
     assert r["position"]["verdict"] == "wrong" and r["position"]["direction"] is None
+
+
+@pytest.mark.parametrize("n,usable", [(MIN_FRAMES - 1, False), (MIN_FRAMES, True)])
+def test_reference_needs_enough_position_frames(ref, n, usable):
+    # 손은 계속 보이지만 어깨가 앞 n프레임에서만 보이는 시범
+    frames = make_sign(n=30, path=REF_PATH)
+    for f in frames[n:]:
+        f["body"]["l_shoulder"] = f["body"]["r_shoulder"] = None
+    if usable:
+        assert judge(ref, raw(frames))["distance"]
+    else:
+        with pytest.raises(ValueError, match="시범"):
+            judge(ref, raw(frames))
 
 
 def test_nan_features_are_rejected(ref):
