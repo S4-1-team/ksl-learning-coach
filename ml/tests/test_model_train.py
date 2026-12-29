@@ -1,5 +1,6 @@
 """모델 B 학습 테스트 (가짜 키포인트). PyTorch가 없으면 이 파일만 건너뛴다."""
 import csv
+import shutil
 
 import numpy as np
 import pytest
@@ -10,10 +11,10 @@ from judge.aihub import save_npz  # noqa: E402
 from judge.preprocess import preprocess_sequence  # noqa: E402
 from model_b import train as train_module  # noqa: E402
 from model_b.dataset import build_dataset  # noqa: E402
-from model_b.inputs import INPUTS  # noqa: E402
+from model_b.inputs import INPUTS, make_input  # noqa: E402
 from model_b.model import ModelB  # noqa: E402
 from model_b.train import (ELEMENTS, balanced_accuracy, evaluate, fit, format_comparison, format_training,  # noqa: E402
-                           main, run)
+                           main, predict, run)
 from synth import H, W, make_sign  # noqa: E402
 
 SIGNERS = {"s01": "train", "s02": "train", "s03": "val", "s04": "test"}
@@ -63,6 +64,40 @@ def test_can_memorize_small_data(samples, mode):
     for e in ELEMENTS:
         assert result[e]["all"]["accuracy"]["value"] == 1.0
         assert set(result[e]["by_word"]) == {"w01", "w02"}
+
+
+def test_output_columns_are_shape_then_position(samples):
+    # 학습과 예측이 함께 뒤집히면 지표로는 드러나지 않으므로, 모델 출력의 열을 라벨과 직접 비교한다
+    small = of(samples, "train")
+    model, _ = fit(small, small, "diff", seed=0, max_epochs=300, patience=300)
+    with torch.no_grad():
+        logits = model(torch.from_numpy(np.stack([make_input(s, "diff") for s in small]))).numpy()
+    assert ((logits[:, 0] > 0) == [s["shape_label"] == "wrong" for s in small]).all()
+    assert ((logits[:, 1] > 0) == [s["position_label"] == "wrong" for s in small]).all()
+    assert ELEMENTS == ("shape", "position")
+
+
+@pytest.mark.parametrize("mode", INPUTS)
+def test_predict_does_not_need_labels(samples, mode):
+    val = of(samples, "val")
+    model = ModelB(make_input(val[0], mode).shape[0])
+    bare = [{k: s[k] for k in ("user", "ref", "hands")} for s in val]
+    pred = predict(model, bare, mode)
+    assert pred == predict(model, val, mode) and all(len(pred[e]) == len(val) for e in ELEMENTS)
+
+
+def test_by_word_metrics_belong_to_the_right_word(samples, monkeypatch):
+    val = of(samples, "val")
+
+    def only_w01_wrong(model, items, mode):  # w01은 모두 틀리게, w02는 모두 맞게 판정
+        flip = {"correct": "wrong", "wrong": "correct"}
+        return {e: [flip[s[f"{e}_label"]] if s["word_id"] == "w01" else s[f"{e}_label"] for s in items]
+                for e in ELEMENTS}
+
+    monkeypatch.setattr(train_module, "predict", only_w01_wrong)
+    for r in evaluate(None, val, "pair").values():
+        assert {w: m["accuracy"]["value"] for w, m in r["by_word"].items()} == {"w01": 0.0, "w02": 1.0}
+        assert r["all"]["accuracy"]["value"] == 0.5
 
 
 @pytest.mark.parametrize("mode", ["ref_only", "mask_only"])
@@ -123,7 +158,7 @@ def test_only_train_updates_weights(samples, monkeypatch):
 
     monkeypatch.setattr(ModelB, "forward", spy)
     fit(of(samples, "train"), of(samples, "val"), "pair", max_epochs=1)
-    want = train_module._tensors(of(samples, "train"), "pair")[0]
+    want = train_module._inputs(of(samples, "train"), "pair")
     assert sorted(map(bytes, torch.cat(seen).numpy())) == sorted(map(bytes, want.numpy()))
 
 
@@ -132,9 +167,12 @@ def test_stops_at_best_val_loss(samples):
     # val 라벨을 뒤집으면 배울수록 val 손실이 커져 일찍 멈춘다
     flip = {"correct": "wrong", "wrong": "correct"}
     bad = [{**s, "shape_label": flip[s["shape_label"]], "position_label": flip[s["position_label"]]} for s in val]
-    _, info = fit(train, bad, "pair", max_epochs=100, patience=5)
+    model, info = fit(train, bad, "pair", max_epochs=100, patience=5)
     assert info["epoch"] < 50 and info["stopped"] == info["epoch"] + 5 and not info["hit_max"]
     assert f"{info['stopped']}번째 에폭에서 끝남 (나아지지 않아 멈춤)" in format_training(info)
+    # 돌려준 모델은 멈춘 시점이 아니라 가장 좋았던 시점의 가중치여야 한다
+    at_best, _ = fit(train, bad, "pair", max_epochs=info["epoch"], patience=5)
+    assert_same_models({"m": model.state_dict()}, {"m": at_best.state_dict()})
     model, best = fit(train, val, "pair", max_epochs=30, patience=30)
     assert best["stopped"] == 30 and best["hit_max"] and "최대 에폭까지 감" in format_training(best)
     again, _ = fit(train, val, "pair", max_epochs=best["epoch"], patience=30)
@@ -193,6 +231,19 @@ def test_missing_label_or_split_is_error(samples):
 
 def test_model_is_small():
     assert sum(p.numel() for p in ModelB(244).parameters()) < 60_000
+
+
+def test_trains_without_test_files_unless_final(data_dir, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(train_module, "MAX_EPOCHS", 2)
+    root = tmp_path / "processed"
+    shutil.copytree(data_dir, root)
+    for path in root.glob("*/s04_1.npz"):
+        path.unlink()
+    main(["--data", str(root), "--inputs", "pair", "diff"])
+    out = capsys.readouterr().out
+    assert "val로 고른 입력 방식" in out and "  test: " not in out
+    with pytest.raises(FileNotFoundError):
+        main(["--data", str(root), "--inputs", "diff", "--final"])
 
 
 def test_cli(data_dir, tmp_path, capsys, monkeypatch):

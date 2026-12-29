@@ -1,7 +1,7 @@
 """모델 B 학습·평가.
 
 - 학습은 train으로만, 멈출 시점과 입력 방식(pair / diff) 선택은 val로만 한다
-- test는 --final을 줄 때만, val로 고른 입력 방식 하나로만 평가한다. 결과를 보고 설정을 바꾸면 test가
+- test는 --final을 줄 때만 읽고 합성한다. val로 고른 입력 방식 하나로만 평가한다. 결과를 보고 설정을 바꾸면 test가
   선택에 쓰인 것이므로 --final은 마지막에 한 번만 쓴다
 - user_only, ref_only, mask_only는 합성 흔적 확인용이라 고르지 않는다. ref_only와 mask_only는 균형 정확도가
   0.5 근처(찍는 수준)여야 정상이고, user_only는 pair·diff와 나란히 놓고 차이를 본다 (차이가 작으면 시범과
@@ -29,6 +29,7 @@ if __package__ in (None, ""):  # python ml/model_b/train.py 로 실행할 때
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from eval.metrics import compute_metrics, grouped_metrics  # noqa: E402
+from eval.split import SPLITS  # noqa: E402
 from model_b.dataset import build_dataset, format_report  # noqa: E402
 from model_b.inputs import COMPARE_INPUTS, INPUTS, make_input  # noqa: E402
 from model_b.model import ModelB  # noqa: E402
@@ -49,10 +50,13 @@ def _labels(samples, element):
     return [s[f"{element}_label"] for s in samples]
 
 
-def _tensors(samples, mode):
-    x = torch.from_numpy(np.stack([make_input(s, mode) for s in samples]))
-    y = np.array([[v == "wrong" for v in _labels(samples, e)] for e in ELEMENTS], dtype=np.float32).T
-    return x, torch.from_numpy(y.copy())
+def _inputs(samples, mode):
+    return torch.from_numpy(np.stack([make_input(s, mode) for s in samples]))
+
+
+def _targets(samples):
+    """(표본, 2): 열은 ELEMENTS 순서, 틀림이 1."""
+    return torch.tensor([[float(s[f"{e}_label"] == "wrong") for e in ELEMENTS] for s in samples])
 
 
 def _check_labels(samples, name):
@@ -71,8 +75,8 @@ def fit(train, val, mode, seed=0, max_epochs=None, patience=PATIENCE):
     _check_labels(val, "val")
     torch.set_num_threads(1)  # 스레드 수에 따라 결과가 달라지지 않게 (작은 모델이라 충분히 빠름)
     torch.manual_seed(seed)
-    x, y = _tensors(train, mode)
-    vx, vy = _tensors(val, mode)
+    x, y = _inputs(train, mode), _targets(train)
+    vx, vy = _inputs(val, mode), _targets(val)
     wrong = y.sum(dim=0)
     loss_fn = nn.BCEWithLogitsLoss(pos_weight=(len(y) - wrong) / wrong)  # 라벨 수가 달라도 한쪽으로 쏠리지 않게
     model = ModelB(x.shape[1])
@@ -101,10 +105,10 @@ def fit(train, val, mode, seed=0, max_epochs=None, patience=PATIENCE):
 
 
 def predict(model, samples, mode):
-    """표본마다 요소별 판정 {"shape": ["correct"/"wrong", ...], "position": [...]}."""
+    """표본마다 요소별 판정 {"shape": ["correct"/"wrong", ...], "position": [...]}. 정답 라벨은 읽지 않는다."""
     model.eval()
     with torch.no_grad():
-        wrong = (model(_tensors(samples, mode)[0]) > 0).numpy()
+        wrong = (model(_inputs(samples, mode)) > 0).numpy()
     return {e: ["wrong" if w else "correct" for w in wrong[:, i]] for i, e in enumerate(ELEMENTS)}
 
 
@@ -209,8 +213,9 @@ def main(argv=None):
     if (a.save or a.final) and not set(a.inputs) & set(COMPARE_INPUTS):
         ap.error("--save와 --final에는 --inputs에 pair나 diff가 있어야 함")
 
-    samples, report = build_dataset(a.data, a.seed, a.repeats)
-    print(format_report(samples, report))
+    splits = SPLITS if a.final else ("train", "val")
+    samples, report = build_dataset(a.data, a.seed, a.repeats, splits)
+    print(format_report(samples, report, splits))
     out = run(samples, a.inputs, a.seed, a.final)
     for mode, r in out["results"].items():
         print(f"\n[val] {mode}{NOTES.get(mode, '')}\n  {format_training(r)}")

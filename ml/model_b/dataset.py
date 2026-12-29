@@ -184,12 +184,16 @@ def _synthesize(raw, original, ref, kind, rng):
     return None, None, max(failed, key=failed.get)
 
 
-def build_dataset(data_dir, seed=0, repeats=1):
-    """data_dir의 모든 영상으로 표본을 만든다. 영상 하나당 최대 repeats × 4종류.
+def build_dataset(data_dir, seed=0, repeats=1, splits=SPLITS):
+    """data_dir의 영상으로 표본을 만든다. 영상 하나당 최대 repeats × 4종류.
+
+    splits: 표본을 만들 split. 나머지 split의 영상은 읽지 않는다 (시범으로 쓰는 train은 늘 읽음).
+    무엇을 고르든 남은 split의 표본은 전부 만들었을 때와 같다.
 
     반환: (samples, report)
     samples: 표본 dict 목록
       user, ref: resample_sequence()의 결과 (hand_shape, hand_angle, position, position_valid, mask)
+      hands: 판정할 손 (0 = 왼손, 1 = 오른손). 재표본화 전 원본의 active_hands()이고 시범도 같다
       shape_label, position_label: "correct" / "wrong"
       split, word_id, kind, user_signer, user_take, ref_signer, ref_take
     report:
@@ -203,7 +207,9 @@ def build_dataset(data_dir, seed=0, repeats=1):
     """
     if repeats < 1:
         raise ValueError("repeats는 1 이상이어야 함")
-    rows = load_index(data_dir)
+    if not splits or not set(splits) <= set(SPLITS):
+        raise ValueError(f"splits는 {', '.join(SPLITS)} 중에서 하나 이상이어야 함: {splits!r}")
+    rows = [r for r in load_index(data_dir) if r["split"] in splits or r["split"] == "train"]
     raws = {_key(r): _load_raw(data_dir, r) for r in rows}
     hands = {k: active_hands(raw) for k, raw in raws.items()}
     train = [_key(r) for r in rows if r["split"] == "train"]
@@ -213,6 +219,8 @@ def build_dataset(data_dir, seed=0, repeats=1):
     report = {name: Counter() for name in ("skipped", "shape_hidden", "shape_not_farther", "not_farther",
                                            "no_ref", "unfit_ref")}
     for row in rows:
+        if row["split"] not in splits:
+            continue
         key = _key(row)
         word, signer, take = key
         others = [k for k in train if k[0] == word and k[1] != signer]
@@ -240,6 +248,7 @@ def build_dataset(data_dir, seed=0, repeats=1):
                 samples.append({
                     "user": user,
                     "ref": {k: v.copy() for k, v in refs[ref_key].items()},  # 표본끼리 배열을 나눠 쓰지 않게
+                    "hands": list(hands[key]),
                     "shape_label": meta["shape_label"], "position_label": meta["position_label"],
                     "split": row["split"], "word_id": word, "kind": kind,
                     "user_signer": signer, "user_take": take,
@@ -248,11 +257,11 @@ def build_dataset(data_dir, seed=0, repeats=1):
     return samples, report
 
 
-def format_report(samples, report):
-    """표본 수와 빠진 수 요약 (개수만, 좌표 없음)."""
+def format_report(samples, report, splits=SPLITS):
+    """표본 수와 빠진 수 요약 (개수만, 좌표 없음). splits: build_dataset()에 준 것과 같게."""
     made = Counter((s["split"], s["kind"]) for s in samples)
     lines = [f"표본 {len(samples)}개"]
-    for split in SPLITS:
+    for split in splits:
         lines.append(f"  {split}: " + ", ".join(f"{k} {made[split, k]}" for k in KINDS))
     for name, title in (("skipped", "합성하지 못해 빠진 표본"),
                         ("shape_hidden", "수형 오류가 시범과 함께 보이는 구간에 드러나지 않아 빠진 표본"),

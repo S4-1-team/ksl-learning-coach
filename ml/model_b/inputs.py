@@ -12,15 +12,29 @@ ref_only·mask_only가 찍는 수준보다 잘 맞히면, 표본을 만들거나
 
 손마다 좌표 21점(42) + 관절 각도 15 + 수위 2 = 59채널에, 손이 보이는지와 수위가 유효한지(마스크 2채널)를
 붙인다. 안 보이는 프레임의 값은 0이라 마스크가 없으면 진짜 0과 구분할 수 없다.
+
+판정할 손(표본의 hands)만 쓴다. 한 손 단어에서 반대 손이 잠깐 잡혀도 판정과 상관없으므로, 다섯 방식 모두
+나머지 손의 좌표와 마스크를 0으로 한다.
 """
 import numpy as np
 
 from judge.baseline_a import dtw, position_features, shape_features
-from judge.preprocess import hand_visible, position_valid
+from judge.preprocess import N_HAND, hand_visible, position_valid
 
 COMPARE_INPUTS = ("pair", "diff")  # val로 하나를 고르는 후보
 CONTROL_INPUTS = ("user_only", "ref_only", "mask_only")  # 확인용. 고르지 않는다
 INPUTS = COMPARE_INPUTS + CONTROL_INPUTS
+
+
+def _only_hands(side, hands):
+    """판정하지 않는 손의 좌표와 마스크를 0으로 한 복사본."""
+    out = {key: v.copy() for key, v in side.items()}
+    for k in range(2):
+        if k not in hands:
+            for key in ("hand_shape", "hand_angle", "position", "position_valid"):
+                out[key][:, k] = 0
+            out["mask"][:, k * N_HAND:(k + 1) * N_HAND] = 0
+    return out
 
 
 def _masks(side):
@@ -77,8 +91,8 @@ def _diff(user, ref):
 
 
 def make_input(sample, mode):
-    """표본 → (채널, 32) float32."""
-    user, ref = sample["user"], sample["ref"]
+    """표본 → (채널, 32) float32. 표본의 user, ref, hands만 읽는다 (라벨은 필요 없음)."""
+    user, ref = (_only_hands(sample[name], sample["hands"]) for name in ("user", "ref"))
     if mode == "pair":
         x = np.concatenate([_features(user), _features(ref)], axis=1)
     elif mode == "diff":
