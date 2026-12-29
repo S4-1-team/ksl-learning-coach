@@ -9,6 +9,8 @@ import { createLandmarkers } from '../lib/landmarkers.js'
 
 const TARGET_FPS = 30 // 저장 간격 (명세 제안 15~30fps)
 const MAX_MS = 5000 // 최대 촬영 길이 5초
+// fps는 프레임 2개 이상이어야 잴 수 있다. 그보다 적으면 fps가 0이 돼서 서버가 400을 돌려주므로 빈 촬영으로 본다
+const MIN_FRAMES = 2
 const VIS_MIN = 0.5 // 이 값 이상이면 몸 점이 보인 것으로 셈 (요약 표시용)
 
 // 화면에 그릴 몸 연결선: 어깨-팔꿈치-손목, 양 어깨
@@ -25,7 +27,7 @@ export default function CaptureView() {
   const videoRef = useRef(null)
   const canvasRef = useRef(null)
   const landmarkersRef = useRef(null)
-  const recRef = useRef({ active: false, startAt: 0, lastT: -Infinity, frames: [], timer: 0 })
+  const recRef = useRef({ active: false, startAt: 0, lastT: -Infinity, frames: [], timer: 0, wordId: '' })
 
   const [status, setStatus] = useState('loading') // loading | ready | error
   const [errorMessage, setErrorMessage] = useState('')
@@ -92,15 +94,16 @@ export default function CaptureView() {
       setRecording(false)
       const video = videoRef.current
       const frames = rec.frames
-      // 프레임이 하나도 없으면 저장할 요청을 만들지 않는다 (서버에서 INVALID_FRAMES).
-      // 1~몇 개는 그대로 둔다 (서버가 TOO_FEW_FRAMES 보류로 처리)
-      if (frames.length === 0) {
-        setNotice('저장된 프레임이 없어요. 다시 촬영해 주세요.')
+      // 프레임이 2개 미만이면 저장할 요청을 만들지 않는다.
+      // 2개 이상이면 적어도 그대로 둔다 (서버가 TOO_FEW_FRAMES 보류로 처리)
+      if (frames.length < MIN_FRAMES) {
+        setNotice('촬영된 프레임이 너무 적어요. 다시 촬영해 주세요.')
         return
       }
       const fps = measureFps(frames)
       const capture = toCapture({ fps, width: video.videoWidth, height: video.videoHeight, frames })
-      setRequest({ capture })
+      // 촬영을 시작할 때 고정한 단어 번호로 담는다
+      setRequest({ wordId: rec.wordId, capture })
     }
 
     function loop() {
@@ -184,7 +187,15 @@ export default function CaptureView() {
     setNotice('')
     // 영상 프레임이 멈춰도 최대 길이에서 끝나도록 타이머를 따로 둔다
     const timer = setTimeout(() => recRef.current.finish?.(), MAX_MS)
-    recRef.current = { ...recRef.current, active: true, startAt: performance.now(), lastT: -Infinity, frames: [], timer }
+    recRef.current = {
+      ...recRef.current,
+      active: true,
+      startAt: performance.now(),
+      lastT: -Infinity,
+      frames: [],
+      timer,
+      wordId: wordId.trim(), // 촬영 중에 입력칸이 바뀌어도 이 값으로 저장
+    }
     setRecording(true)
   }
 
@@ -193,12 +204,12 @@ export default function CaptureView() {
   }
 
   function downloadJson() {
-    const body = toJudgeRequest({ wordId, sessionId: crypto.randomUUID(), capture: request.capture })
+    const body = toJudgeRequest({ wordId: request.wordId, sessionId: crypto.randomUUID(), capture: request.capture })
     const blob = new Blob([JSON.stringify(body)], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `${wordId}_${new Date().toISOString().replace(/[:.]/g, '-')}.json`
+    a.download = `${request.wordId}_${new Date().toISOString().replace(/[:.]/g, '-')}.json`
     a.click()
     URL.revokeObjectURL(url)
   }
@@ -220,10 +231,11 @@ export default function CaptureView() {
 
       <div className="controls">
         <label>
-          단어 ID <input value={wordId} onChange={(e) => setWordId(e.target.value)} size={6} />
+          단어 ID{' '}
+          <input value={wordId} onChange={(e) => setWordId(e.target.value)} size={6} disabled={recording} />
         </label>
         {!recording ? (
-          <button onClick={startRecording} disabled={status !== 'ready'}>
+          <button onClick={startRecording} disabled={status !== 'ready' || !wordId.trim()}>
             촬영 시작
           </button>
         ) : (
