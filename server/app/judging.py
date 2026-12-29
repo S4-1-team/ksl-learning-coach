@@ -1,0 +1,55 @@
+"""판정: ml/judge(기준선 A)를 불러서 쓰고, 결과를 명세 5.3 모양으로 정리한다.
+
+HTTP는 모르고 계산만 하는 파일이다. 요청·응답·오류 코드는 main.py가 맡는다.
+"""
+import json
+from functools import lru_cache
+from pathlib import Path
+
+from ml.judge.baseline_a import judge
+from ml.judge.preprocess import preprocess_sequence
+
+from .schemas import Capture
+
+# 임시 시범 동작 (가짜 좌표). 단어별 시범이 생기기 전까지 모든 단어가 이것을 같이 쓴다
+REFERENCE_FILE = Path(__file__).parent / "sample_reference.json"
+
+
+@lru_cache
+def load_reference() -> dict:
+    """시범 동작을 읽어 전처리한다. lru_cache 덕분에 처음 한 번만 계산하고 결과를 다시 쓴다."""
+    reference = json.loads(REFERENCE_FILE.read_text(encoding="utf-8"))
+    return preprocess_sequence(reference["frames"], reference["width"], reference["height"])
+
+
+def overall_verdict(shape: str, position: str) -> str:
+    """하나라도 wrong이면 wrong, 둘 다 correct면 correct, 나머지는 hold."""
+    verdicts = (shape, position)
+    if "wrong" in verdicts:
+        return "wrong"
+    if verdicts == ("correct", "correct"):
+        return "correct"
+    return "hold"
+
+
+def judge_capture(capture: Capture) -> dict:
+    """촬영 좌표를 시범과 비교한 결과. word_id와 latency_ms는 main.py가 채운다."""
+    # ml 코드는 일반 dict를 받으므로 model_dump()로 바꿔서 넘긴다
+    frames = [frame.model_dump() for frame in capture.frames]
+    user = preprocess_sequence(frames, capture.width, capture.height)
+    result = judge(user, load_reference())
+
+    shape, position = result["shape"], result["position"]
+    # 필요한 값만 골라 담는다. 내부 값인 distance는 여기서 빠진다
+    return {
+        "module": "A",
+        "overall": overall_verdict(shape["verdict"], position["verdict"]),
+        "shape": {"verdict": shape["verdict"], "score": shape["score"], "hint_code": None},
+        "position": {
+            "verdict": position["verdict"],
+            "score": position["score"],
+            "direction": position["direction"],
+        },
+        "hold_reason": result["hold_reason"],
+        "attempt_id": None,  # 기록 저장은 아직 없다
+    }
