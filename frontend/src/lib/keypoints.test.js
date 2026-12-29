@@ -70,5 +70,6 @@ test('fps: 첫 프레임과 마지막 프레임 사이 간격으로 계산', () 
   assert.equal(measureFps(at(0, 50)), 20)
   assert.equal(measureFps(at(500, 550)), 20) // 첫 프레임 t가 0이 아니어도 같음
   assert.equal(measureFps(at(500)), 0)
+  assert.equal(measureFps(at(0, 2500, 5000)), 1) // 반올림하면 0이지만 최소 1
   assert.equal(measureFps([]), 0)
 })
