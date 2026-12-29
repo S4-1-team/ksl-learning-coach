@@ -1,12 +1,15 @@
-// 흐름: 단어 고르기 → 촬영 → 판정 요청 → 결과 화면 (이슈 #20)
+// 흐름: 단어 고르기 → 촬영 → 판정 요청 → 결과 화면 (이슈 #20) → 기록 저장·다음 단어 추천 (이슈 #32)
 import { useEffect, useRef, useState } from 'react'
 
 import CaptureView from './components/CaptureView.jsx'
+import HistoryPanel from './components/HistoryPanel.jsx'
 import ResultView from './components/ResultView.jsx'
 import WordPicker from './components/WordPicker.jsx'
 import { fetchWords, postJudge } from './lib/api.js'
+import { browserStorage, createGuestStore, storageKey, toAttempt } from './lib/guestRecords.js'
 import { toJudgeRequest } from './lib/keypoints.js'
 import { errorText } from './lib/messages.js'
+import { masteredIds, pickNext, policyFromUrl } from './lib/nextWord.js'
 
 const USE_MOCK = import.meta.env.MODE === 'mock'
 
@@ -20,6 +23,10 @@ export default function App() {
   // idle | judging | done | error. done에는 result·elapsedMs, error에는 error·captured
   const [judge, setJudge] = useState({ status: 'idle' })
   const captureRef = useRef(null)
+  // 게스트 기록 (localStorage). 가짜 응답 모드는 다른 칸에 저장
+  const [policy] = useState(() => policyFromUrl(window.location.search))
+  const [store] = useState(() => createGuestStore(browserStorage(), storageKey(import.meta.env.MODE)))
+  const [attempts, setAttempts] = useState(() => store.list())
 
   useEffect(() => {
     let cancelled = false
@@ -49,6 +56,7 @@ export default function App() {
     setJudge({ status: 'judging' })
     try {
       const result = await postJudge(toJudgeRequest({ wordId: captured.wordId, sessionId, capture: captured.capture }))
+      setAttempts(store.add(toAttempt({ result, sessionId, policy })))
       setJudge({ status: 'done', result, elapsedMs: performance.now() - startedAt })
     } catch (err) {
       setJudge({ status: 'error', error: err, captured })
@@ -77,7 +85,12 @@ export default function App() {
 
   const index = words?.findIndex((w) => w.id === wordId) ?? -1
   const currentWord = index >= 0 ? words[index] : null
-  const nextWord = words && words.length > 1 && index >= 0 ? words[(index + 1) % words.length] : null
+  // 다음 단어: 기록으로 추천 (P1~P3). 모든 단어를 습득했으면 목록 순서로
+  const pick = pickNext(policy, words, attempts)
+  const allMastered = Boolean(words?.length) && pick === null
+  const orderNext = words && words.length > 1 && index >= 0 ? words[(index + 1) % words.length] : null
+  const nextWord = pick ? words.find((w) => w.id === pick.wordId) : orderNext
+  const mastered = masteredIds(words, attempts)
 
   return (
     <main className="app">
@@ -92,6 +105,7 @@ export default function App() {
           words={words}
           error={wordsError}
           value={wordId}
+          mastered={mastered}
           onChange={changeWord}
           onReload={reloadWords}
           disabled={recording || judge.status === 'judging'}
@@ -132,11 +146,22 @@ export default function App() {
           result={judge.result}
           elapsedMs={judge.elapsedMs}
           nextWord={nextWord}
+          nextAgain={pick?.again ?? false}
+          allMastered={allMastered}
           disabled={recording}
           onRetry={retry}
           onNext={() => changeWord(nextWord.id)}
         />
       )}
+
+      <HistoryPanel
+        attempts={attempts}
+        words={words}
+        masteredCount={mastered.size}
+        persistent={store.persistent}
+        disabled={recording || judge.status === 'judging'}
+        onClear={() => setAttempts(store.clear())}
+      />
     </main>
   )
 }

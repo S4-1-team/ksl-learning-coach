@@ -4,7 +4,17 @@ import { useEffect, useRef } from 'react'
 import { describeResult } from '../lib/messages.js'
 
 // disabled: 카운트다운·촬영 중에는 버튼을 잠근다 (다른 단어로 판정되거나 결과가 섞이지 않게)
-export default function ResultView({ result, elapsedMs, nextWord, disabled = false, onRetry, onNext }) {
+// nextWord: 기록으로 추천한 다음 단어. nextAgain이면 방금 단어를 한 번 더 (P2)
+export default function ResultView({
+  result,
+  elapsedMs,
+  nextWord,
+  nextAgain = false,
+  allMastered = false,
+  disabled = false,
+  onRetry,
+  onNext,
+}) {
   const d = describeResult(result)
   const sectionRef = useRef(null)
 
@@ -27,15 +37,18 @@ export default function ResultView({ result, elapsedMs, nextWord, disabled = fal
         결과까지 {(elapsedMs / 1000).toFixed(1)}초 · 서버 처리 {result.latency_ms}ms · 판정 모듈 {result.module}
       </p>
 
+      {allMastered && <p className="result-mastered">모든 단어를 습득했어요! 이제는 목록 순서대로 복습해요.</p>}
+
       <div className="controls">
         <button onClick={onRetry} disabled={disabled}>
           다시 촬영
         </button>
-        {nextWord && (
+        {nextWord && !nextAgain && (
           <button className="secondary" onClick={onNext} disabled={disabled}>
             다음 단어: {nextWord.gloss}
           </button>
         )}
+        {nextAgain && <span className="muted">틀린 부분을 한 번 더 연습해 봐요.</span>}
       </div>
     </section>
   )

@@ -334,3 +334,53 @@ button:disabled {
   color: var(--muted);
   font-size: 0.85rem;
 }
+
+.result-mastered {
+  margin: 12px 0 0;
+  color: var(--ok);
+  font-weight: 600;
+}
+
+/* 게스트 기록 */
+.history {
+  margin-top: 16px;
+  padding: 8px 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.history > summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+
+.history table {
+  width: 100%;
+  margin-top: 8px;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+.history th,
+.history td {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+}
+
+.history td.verdict-correct {
+  color: var(--ok);
+}
+
+.history td.verdict-wrong {
+  color: var(--danger);
+}
+
+.history td.verdict-hold {
+  color: var(--warn);
+}
+
+.history .muted {
+  margin: 8px 0 0;
+  font-size: 0.85rem;
+}
