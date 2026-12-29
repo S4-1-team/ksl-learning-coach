@@ -17,8 +17,11 @@ VISIBLE_RATIO_MIN = 0.5  # 이 비율보다 적게 보이면 BODY/HAND_NOT_VISIB
 HAND_SCORE_MIN = 0.5  # 손 신뢰도 평균이 이보다 낮으면 LOW_QUALITY
 UNCERTAIN_MARGIN = 0.1  # 거리가 임계값 ±10% 안이면 UNCERTAIN
 ACTIVE_HAND_RATIO = 0.5  # 시범에서 이 비율 이상 보이는 손만 판정 대상
-DEFAULT_THRESHOLD = {"shape": 0.5, "position": 0.3}  # 분포로 정하기 전 임시값
+DEFAULT_THRESHOLD = {"shape": 0.963, "position": 0.317}  # AI Hub 촬영자 3명, 단어 50개의 95% 지점 (2026-12-29, fit.py)
+DIRECTION_MIN_RATIO = 0.3  # 한쪽으로 치우친 정도가 평균 거리의 이 비율보다 작으면 방향을 말하지 않음
 THRESHOLD_QUANTILE = 0.95  # 정상 촬영자 거리 분포의 이 분위수를 임계값으로
+
+FINGERTIPS = (4, 8, 12, 16, 20)  # 엄지~소지 끝
 
 _SHOULDERS = [2 * N_HAND + BODY_KEYS.index(k) for k in ("l_shoulder", "r_shoulder")]
 
@@ -26,6 +29,8 @@ _SHOULDERS = [2 * N_HAND + BODY_KEYS.index(k) for k in ("l_shoulder", "r_shoulde
 def dtw(a, b):
     """DTW 정렬. a: (n, d), b: (m, d) → (경로 평균 거리, 경로 [(i, j), ...])."""
     a, b = np.asarray(a, float), np.asarray(b, float)
+    if not (np.isfinite(a).all() and np.isfinite(b).all()):
+        raise ValueError("특징에 NaN이나 무한대가 있음 (전처리에서 걸러져야 함)")
     n, m = len(a), len(b)
     cost = np.linalg.norm(a[:, None, :] - b[None, :, :], axis=2)
     acc = np.full((n + 1, m + 1), np.inf)
@@ -49,11 +54,17 @@ def dtw(a, b):
 
 
 def shape_features(raw, k):
-    """k번 손의 수형 특징: 정규화 손 좌표 42개 + 관절 각도/180 15개 (보이는 프레임만)."""
+    """k번 손의 수형 특징 9개: 손목~손가락 끝 거리 5개 + 이웃한 손가락 끝 사이 거리 4개 (보이는 프레임만).
+
+    손 크기로 나눈 좌표에서 재므로 단위는 손 크기 배수다. 손가락을 편 정도와 벌린 정도만 보고, 손이 화면
+    안에서 도는 것(수향)에는 바뀌지 않는다. 좌표 21개를 그대로 비교하면 촬영자끼리의 차이가 한 손가락
+    오류보다 커서 오류가 묻힌다.
+    """
     vis = hand_visible(raw["mask_raw"], k)
-    coords = raw["hand_shape_raw"][vis, k].reshape(-1, 2 * N_HAND)
-    angles = raw["hand_angle_raw"][vis, k] / 180.0
-    return np.concatenate([coords, angles], axis=1)
+    tips = raw["hand_shape_raw"][vis, k][:, FINGERTIPS]
+    reach = np.linalg.norm(tips, axis=2)
+    gaps = np.linalg.norm(np.diff(tips, axis=1), axis=2)
+    return np.concatenate([reach, gaps], axis=1)
 
 
 def position_features(raw, k):
@@ -80,9 +91,12 @@ def direction(user_pos, ref_pos, path):
     """수위가 틀렸을 때 손을 옮겨야 할 방향 (사용자 기준 up/down/left/right).
 
     좌표는 반전 전 화면 기준: y가 크면 아래, x가 크면 화면 오른쪽 = 사용자 왼쪽.
+    앞뒤로 반대쪽에 벗어나 평균이 상쇄되면 한 방향으로 말할 수 없으므로 None.
     """
-    diff = np.mean([user_pos[i] - ref_pos[j] for i, j in path], axis=0)
-    dx, dy = diff
+    diffs = np.array([user_pos[i] - ref_pos[j] for i, j in path])
+    dx, dy = diffs.mean(axis=0)
+    if np.hypot(dx, dy) < DIRECTION_MIN_RATIO * np.linalg.norm(diffs, axis=1).mean():
+        return None
     if abs(dy) >= abs(dx):
         return "up" if dy > 0 else "down"
     # 손이 화면 오른쪽(사용자 왼쪽)으로 치우쳤으면 사용자 오른쪽으로 옮긴다
