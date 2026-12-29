@@ -11,6 +11,7 @@
 한 단어를 여러 번 찍었으면 --check로 보고 하나만 골라 저장한다
 """
 import argparse
+import glob
 import json
 import sys
 from pathlib import Path
@@ -92,6 +93,18 @@ def load_word_names(path):
     return {w["id"]: w["gloss"] for w in json.loads(Path(path).read_text(encoding="utf-8"))}
 
 
+def find_files(args):
+    """명령에 적은 경로 → (파일 목록, 찾지 못한 것). 윈도우 PowerShell은 *와 ~를 풀어 주지 않아서 여기서 푼다."""
+    files, missing = [], []
+    for arg in args:
+        path = Path(arg).expanduser()
+        found = [path] if path.is_file() else [p for p in map(Path, sorted(glob.glob(str(path)))) if p.is_file()]
+        files += found
+        if not found:
+            missing.append(arg)
+    return list(dict.fromkeys(files)), missing
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="앱에서 저장한 촬영 JSON → 단어별 시범 파일")
     ap.add_argument("files", nargs="+", help="앱에서 저장한 JSON (여러 개 가능)")
@@ -100,8 +113,11 @@ def main(argv=None):
     ap.add_argument("--check", action="store_true", help="검사만 하고 저장하지 않음")
     a = ap.parse_args(argv)
 
-    names, passed, failed = load_word_names(a.words), {}, 0
-    for path in map(Path, a.files):
+    files, missing = find_files(a.files)
+    for arg in missing:
+        print(f"[오류] {arg}: 파일을 찾을 수 없음")
+    names, passed, failed = load_word_names(a.words), {}, len(missing)
+    for path in files:
         try:
             ref = to_reference(json.loads(path.read_text(encoding="utf-8")))
             problems, notes, summary = check(ref)
