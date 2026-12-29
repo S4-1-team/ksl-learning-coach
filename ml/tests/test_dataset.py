@@ -119,6 +119,41 @@ def test_same_seed_same_result(tmp_path):
     assert any(not np.array_equal(x["user"]["hand_shape"], y["user"]["hand_shape"]) for x, y in zip(a, other))
 
 
+def without_files(root, *signers):
+    for path in root.glob("*/*.npz"):
+        if path.name.split("_")[0] in signers:
+            path.unlink()
+    return root
+
+
+@pytest.mark.parametrize("splits", [("train", "val"), ("train",), ("val",), ("test",)])
+def test_chosen_splits_give_same_samples_without_reading_others(tmp_path, splits):
+    full, _ = build_dataset(write_data(tmp_path), seed=5)
+    want = [s for s in full if s["split"] in splits]
+    unused = [k for k, v in SIGNERS.items() if v not in splits and v != "train"]
+    root = without_files(tmp_path, *unused)  # 읽으려고 하면 파일이 없어 실패한다
+    samples, report = build_dataset(root, seed=5, splits=splits)
+    assert want and not any(report.values())
+    assert_same(want, samples)
+    text = format_report(samples, report, splits)
+    assert all((f"  {p}: " in text) == (p in splits) for p in ("train", "val", "test"))
+
+
+@pytest.mark.parametrize("splits", [(), ("trian",)])
+def test_unknown_split_choice_is_error(tmp_path, splits):
+    with pytest.raises(ValueError, match="splits는"):
+        build_dataset(write_data(tmp_path, words=("w01",)), splits=splits)
+
+
+def test_sample_keeps_hands_to_judge(tmp_path):
+    root = write_data(tmp_path)
+    for signer in SIGNERS:  # w02만 왼손 단어
+        frames = make_sign(hand="l", path=lambda t: (0.55 + 0.05 * t, 0.45 - 0.1 * t))
+        save_npz(root / "w02" / f"{signer}_1.npz", preprocess_sequence(frames, W, H))
+    samples, _ = build_dataset(root, seed=0)
+    assert {(s["word_id"], tuple(s["hands"])) for s in samples} == {("w01", (1,)), ("w02", (0,))}
+
+
 def test_repeats_make_different_samples(tmp_path):
     root = write_data(tmp_path, words=("w01",))
     samples, _ = build_dataset(root, seed=0, repeats=2)
