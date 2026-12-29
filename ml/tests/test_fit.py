@@ -115,6 +115,19 @@ def test_unusable_pairs_are_reported_not_counted(samples):
         fit.fit([p for p in pairs if p["reason"]])
 
 
+def test_bad_reference_is_not_counted_as_hold(samples):
+    pairs, other = fit.same_word_pairs(samples), fit.other_word_pairs(samples, TAGS)
+    before = fit.evaluate(pairs, other, TAGS)
+    bad = {"user": "s01", "ref": "s02", "word": "w01", "distance": None}
+    unusable = [dict(bad, user_word=w, reason="BAD_REFERENCE") for w in ("w01", "w02")]
+    assert fit.evaluate(pairs + unusable[:1], other + unusable[1:], TAGS) == before
+    # 사용자 영상 때문에 보류된 쌍은 그대로 센다
+    after = fit.evaluate(pairs + [dict(bad, user_word="w01", reason="HAND_NOT_VISIBLE")], other, TAGS)
+    for e in fit.ELEMENTS:
+        old, new = before[e]["hold_rate_normal"], after[e]["hold_rate_normal"]
+        assert (new["numerator"], new["denominator"]) == (old["numerator"] + 1, old["denominator"] + 1)
+
+
 def test_test_signers_are_not_used(samples, tmp_path):
     write(samples, tmp_path, {"s01": "train", "s02": "train", "s03": "val", "s04": "test"})
     assert {s["signer"] for s in fit.load_samples(tmp_path)} == {"s01", "s02", "s03"}
@@ -137,6 +150,14 @@ def test_partly_empty_split_is_an_error(samples, tmp_path, capsys):
     with pytest.raises(SystemExit):
         fit.main(["--data", str(tmp_path), "--words", str(words)])
     assert "split.py" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("value", ["Test", "tset", "training"])
+def test_unknown_split_value_is_an_error(samples, tmp_path, value):
+    # 그냥 두면 test를 잘못 적은 촬영자가 임계값 계산에 들어간다
+    write(samples, tmp_path, {"s01": "train", "s02": "train", "s03": "val", "s04": value})
+    with pytest.raises(ValueError, match=value):
+        fit.load_samples(tmp_path)
 
 
 def test_all_empty_split_uses_everyone(samples, tmp_path):
