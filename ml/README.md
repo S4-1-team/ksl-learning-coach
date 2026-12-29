@@ -16,6 +16,7 @@
 | `judge/baseline_a.py` | 기준선 A (DTW + 요소별 임계값) | 이승혜 |
 | `policy/recommend.py` | 추천 정책 P1~P3 (형식: `docs/test-format.md`) | 이승혜 |
 | `synthesis/generate.py` | 오류 합성 생성기 (수형·수위 오류 표본) | 최민기 |
+| `model_b/dataset.py` | 모델 B 학습 데이터 (사용자·시범 쌍, 실행 방법은 파일 맨 위) | 최민기 |
 | `policy/simulate.py` | 정책 시뮬레이터 (가상 학습자로 P1~P3 비교) | 이승혜 |
 | `tests/` | 테스트. `synth.py`는 AI Hub 데이터 없이 시험하는 가짜 키포인트 | |
 
