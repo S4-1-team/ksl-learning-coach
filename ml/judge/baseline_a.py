@@ -17,7 +17,7 @@ VISIBLE_RATIO_MIN = 0.5  # 이 비율보다 적게 보이면 BODY/HAND_NOT_VISIB
 HAND_SCORE_MIN = 0.5  # 손 신뢰도 평균이 이보다 낮으면 LOW_QUALITY
 UNCERTAIN_MARGIN = 0.1  # 거리가 임계값 ±10% 안이면 UNCERTAIN
 ACTIVE_HAND_RATIO = 0.5  # 시범에서 이 비율 이상 보이는 손만 판정 대상
-DEFAULT_THRESHOLD = {"shape": 1.01, "position": 0.316}  # AI Hub 촬영자 3명, 단어 50개의 95% 지점 (2026-12-29, fit.py)
+DEFAULT_THRESHOLD = {"shape": 0.963, "position": 0.317}  # AI Hub 촬영자 3명, 단어 50개의 95% 지점 (2026-12-29, fit.py)
 DIRECTION_MIN_RATIO = 0.3  # 한쪽으로 치우친 정도가 평균 거리의 이 비율보다 작으면 방향을 말하지 않음
 THRESHOLD_QUANTILE = 0.95  # 정상 촬영자 거리 분포의 이 분위수를 임계값으로
 
