@@ -26,6 +26,10 @@ FINGERTIPS = (4, 8, 12, 16, 20)  # 엄지~소지 끝
 _SHOULDERS = [2 * N_HAND + BODY_KEYS.index(k) for k in ("l_shoulder", "r_shoulder")]
 
 
+class BadReference(ValueError):
+    """시범으로 쓸 수 없는 영상 (손이나 어깨가 충분히 안 보임)."""
+
+
 def dtw(a, b):
     """DTW 정렬. a: (n, d), b: (m, d) → (경로 평균 거리, 경로 [(i, j), ...])."""
     a, b = np.asarray(a, float), np.asarray(b, float)
@@ -134,9 +138,9 @@ def measure(user_raw, ref_raw):
     """임계값을 적용하기 전의 (거리, 수위 방향, 입력 보류 사유)."""
     hands = active_hands(ref_raw)
     if not hands:
-        raise ValueError("시범 동작에서 손이 충분히 보이지 않음")
+        raise BadReference("시범 동작에서 손이 충분히 보이지 않음")
     if any(position_valid(ref_raw, k).sum() < MIN_FRAMES for k in hands):
-        raise ValueError(f"시범 동작에서 어깨와 손이 함께 보이는 프레임이 {MIN_FRAMES}개보다 적음")
+        raise BadReference(f"시범 동작에서 어깨와 손이 함께 보이는 프레임이 {MIN_FRAMES}개보다 적음")
 
     reason = _hold_reason(user_raw, hands)
     if reason:
