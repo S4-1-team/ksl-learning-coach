@@ -13,7 +13,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
-from .judging import judge_capture
+from .judging import ReferenceNotFound, judge_capture
 from .schemas import JudgeRequest
 
 logger = logging.getLogger(__name__)
@@ -106,7 +106,9 @@ def post_judge(request: JudgeRequest) -> dict:
         raise ApiError(404, "WORD_NOT_FOUND", "없는 단어입니다")
 
     try:
-        result = judge_capture(request.capture)
+        result = judge_capture(request.word_id, request.capture)
+    except ReferenceNotFound:
+        raise ApiError(404, "REFERENCE_NOT_FOUND", "시범이 아직 없는 단어입니다") from None
     except Exception as exc:
         # 그대로 두면 uvicorn이 오류 문장까지 로그에 찍으므로, 여기서 잡아 안전한 내용만 남긴다
         log_error(exc)
