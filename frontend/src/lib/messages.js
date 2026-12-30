@@ -85,6 +85,7 @@ const ERROR_MESSAGE = {
   INVALID_REQUEST: '촬영 데이터를 보내지 못했어요. 다시 촬영해 주세요.',
   INVALID_WORD_ID: '선택한 단어를 찾지 못했어요. 단어를 다시 골라 주세요.',
   WORD_NOT_FOUND: '선택한 단어를 찾지 못했어요. 단어를 다시 골라 주세요.',
+  REFERENCE_NOT_FOUND: '이 단어는 아직 시범이 없어서 판정할 수 없어요. 다른 단어를 골라 주세요.',
   UNPROCESSABLE_KEYPOINTS: '촬영한 동작을 판정할 수 없었어요. 다시 촬영해 주세요.',
 }
 const ERROR_DEFAULT = '서버에서 오류가 났어요. 잠시 뒤 다시 시도해 주세요.'
