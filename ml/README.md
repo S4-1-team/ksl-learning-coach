@@ -20,6 +20,7 @@
 | `synthesis/generate.py` | 오류 합성 생성기 (수형·수위 오류 표본) | 최민기 |
 | `model_b/dataset.py` | 모델 B 학습 데이터 (사용자·시범 쌍, 실행 방법은 파일 맨 위) | 최민기 |
 | `model_b/inputs.py`, `model.py`, `train.py` | 모델 B 입력 방식, 1D-CNN, 학습·평가 (실행 방법은 `train.py` 맨 위) | 최민기 |
+| `eval/compare.py` | 동일한 합성·실제 영상 쌍으로 기준선 A와 모델 B 비교 | 최민기 |
 | `policy/simulate.py` | 정책 시뮬레이터 (가상 학습자로 P1~P3 비교) | 이승혜 |
 | `tests/` | 테스트. `synth.py`는 AI Hub 데이터 없이 시험하는 가짜 키포인트 | |
 
@@ -32,14 +33,31 @@ pip install -r ml/requirements.txt
 python -m pytest ml/tests
 ```
 
-모델 B 학습에는 PyTorch가 더 필요합니다. 없으면 `tests/test_model_train.py`만 건너뜁니다.
+모델 B 학습에는 PyTorch가 더 필요합니다. 없으면 `tests/test_model_train.py`와 `tests/test_compare.py`를 건너뜁니다.
 
 ```bash
 pip install -r ml/requirements-train.txt
 python ml/model_b/train.py --data data/processed --seed 0
 ```
 
-정책 시뮬레이터 (단어 목록이 없으면 가짜 단어 50개로 돈다):
+## A와 B 비교
+
+촬영자별 split을 채운 뒤 프로젝트 루트에서 실행합니다. PyTorch가 필요합니다.
+
+```bash
+python ml/eval/compare.py --data data/processed --words server/app/words.json --seeds 0 1 2
+python ml/eval/compare.py --data data/processed --words server/app/words.json --seeds 0 1 2 --final
+```
+
+- A 임계값은 train의 다른 촬영자끼리 같은 단어를 한 원본 쌍으로 정합니다. B는 합성 train으로 학습하고 합성 val 손실로 멈출 시점을 고릅니다. 주 비교는 `diff`, 대조군은 `user_only`입니다.
+- `synthetic`은 최종 합성에 채택된 같은 사용자·시범 쌍을 A에는 원래 길이로, B에는 32프레임으로 줍니다. `real`은 평가 촬영자와 train 시범의 가능한 모든 쌍 중 판정 손과 겹침 조건을 만족하는 쌍을 씁니다. 다른 단어는 태그가 확실히 다른 요소만 오류로 셉니다. 실제 학습자의 오류 검출률과는 다를 수 있습니다.
+- A가 거리를 못 잰 쌍은 공통 제외합니다. `A`는 임계값을 초과해야 오류이고, `A_service`는 애매한 쌍을 보류하며 판정한 쌍으로 검출률과 오경보율을 계산합니다. 한 종류에 정답이 한쪽만 있으면 균형 정확도는 `-`입니다. 평균은 지표가 정의된 시드들의 산술평균입니다.
+- B가 멈출 시점을 고를 때 쓰는 합성 val에는 A가 거리를 못 재서 공통 평가에서 빠진 표본도 들어갑니다. 이 표본 수는 시드마다 출력합니다.
+- 기본 시드는 0, 1, 2입니다. 설정 확정 후에만 `--final`을 사용하세요. 모든 시드의 학습과 val 평가가 끝난 후 같은 가중치와 임계값으로 test 결과를 추가합니다.
+
+## 정책 시뮬레이터
+
+단어 목록이 없으면 가짜 단어 50개로 실행합니다.
 
 ```bash
 python ml/policy/simulate.py --learners 200 --budget 500
