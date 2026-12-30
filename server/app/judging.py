@@ -19,6 +19,11 @@ class ReferenceNotFound(Exception):
     """단어는 있지만 시범 파일이 아직 없다."""
 
 
+def has_reference(word_id: str) -> bool:
+    """시범이 있어서 판정할 수 있는 단어인지."""
+    return (REFERENCE_DIR / f"{word_id}.json").is_file()
+
+
 @lru_cache(maxsize=None)
 def load_reference(word_id: str) -> dict:
     """단어의 시범을 읽어 전처리한다. lru_cache 덕분에 단어마다 처음 한 번만 계산한다.
