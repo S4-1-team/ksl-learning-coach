@@ -14,7 +14,10 @@ Number = Annotated[float, Field(strict=True, allow_inf_nan=False)]
 Coordinate = Annotated[Number, Field(ge=-10, le=10)]
 
 HandPoint = Annotated[list[Coordinate], Field(min_length=3, max_length=3)]  # [x, y, z]
-BodyPoint = Annotated[list[Coordinate], Field(min_length=4, max_length=4)]  # [x, y, z, visibility]
+
+# 점이 얼마나 잘 보이는지 나타내는 값
+Visibility = Annotated[Number, Field(ge=0, le=1)]
+BodyPoint = tuple[Coordinate, Coordinate, Coordinate, Visibility]  # [x, y, z, visibility]
 
 
 class Hand(BaseModel):
