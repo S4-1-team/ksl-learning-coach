@@ -13,6 +13,8 @@ AI Hub 키포인트는 OpenPose 형식(몸 25점, 손 21점, 픽셀 좌표 x·y�
 
 실행 (프로젝트 맨 위 폴더에서):
     python ml/judge/aihub.py --keypoints 01_real_word_keypoint.zip --labels 01_real_word_morpheme.zip --map word_map.csv
+저장 위치의 기본값은 저장소 안 data/processed다. OneDrive·iCloud처럼 자동으로 올라가는 폴더에서 작업하면 --out으로
+다른 폴더를 정한다
 word_map.csv는 word_id,aihub_id 두 열 (예: w01,WORD0001). 결과는 data/processed/ (docs/data-format.md)
 한 촬영자만 다른 동작을 한 영상은 aihub_exclude.csv에 적어 두면 빼고 변환한다
 """
