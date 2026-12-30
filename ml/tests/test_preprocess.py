@@ -6,6 +6,7 @@ from judge.preprocess import (
     N_POINTS,
     assign_hands,
     body_point,
+    hand_visible,
     joint_angles,
     normalize_hand,
     preprocess_sequence,
@@ -79,6 +80,68 @@ def test_one_visible_wrist_two_hands():
     hands = assign_hands(body, [{"points": make_hand(lw)}, {"points": make_hand(rw)}], W, H)
     assert np.allclose(hands["r_hand"][0][0], to_pixels(rw, W, H))
     assert np.allclose(hands["l_hand"][0][0], to_pixels(lw, W, H))
+
+
+def lose_wrists(frames, lost, keys=("l_wrist", "r_wrist")):
+    """몸 인식이 손목을 놓친 프레임. 좌표는 화면 아래로 튀고 visibility가 낮다."""
+    out = [dict(f, body=dict(f["body"])) for f in frames]
+    for i in lost:
+        for key in keys:
+            x, _, z, _ = out[i]["body"][key]
+            out[i]["body"][key] = [x, 1.4, z, 0.1]
+    return out
+
+
+def visible(frames):
+    mask = preprocess_sequence(frames, W, H)["mask_raw"]
+    return hand_visible(mask, 0), hand_visible(mask, 1)
+
+
+@pytest.mark.parametrize("hand,k", [("l", 0), ("r", 1)])
+@pytest.mark.parametrize("lost", [range(10, 30), range(0, 20), range(5, 25)])
+def test_hand_is_kept_while_body_wrists_are_lost(hand, k, lost):
+    # 손을 얼굴 앞에 올려서 몸 인식이 손목을 놓쳐도 이어지는 앞뒤 프레임의 좌우를 따른다
+    seen = visible(lose_wrists(make_sign(30, path=lambda t: (0.5, 0.6 - 0.3 * t), hand=hand), lost))
+    assert seen[k].all() and not seen[1 - k].any()
+
+
+def test_lost_wrists_do_not_change_features():
+    frames = make_sign(30)
+    a, b = (preprocess_sequence(f, W, H) for f in (frames, lose_wrists(frames, range(10, 25))))
+    for key in ("hand_shape_raw", "hand_angle_raw", "position_raw", "position_valid_raw"):
+        assert np.array_equal(a[key], b[key]), key
+
+
+def test_one_wrong_frame_does_not_flip_the_side():
+    # 오른손목을 놓치고 화면 밖 왼손목이 손 근처로 튄 프레임 하나. 이 프레임도, 뒤의 프레임도 오른손이다
+    frames = lose_wrists(make_sign(40), range(20, 40))
+    x, y = frames[20]["hands"][0]["points"][0][:2]
+    frames[20]["body"]["l_wrist"] = [x + 0.02, y, -0.2, 0.6]
+    left, right = visible(frames)
+    assert right.all() and not left.any()
+
+
+def test_two_hands_keep_their_sides_while_wrists_are_lost():
+    right, left = make_sign(30), make_sign(30, path=lambda t: (0.65, 0.5 - 0.1 * t), hand="l")
+    frames = [{"body": dict(r["body"], l_wrist=q["body"]["l_wrist"]), "hands": r["hands"] + q["hands"]}
+              for r, q in zip(right, left)]
+    a, b = (preprocess_sequence(f, W, H) for f in (frames, lose_wrists(frames, range(8, 30))))
+    assert np.array_equal(a["position_raw"], b["position_raw"]) and a["mask_raw"][:, [0, N_HAND]].all()
+
+
+def test_other_hand_after_a_long_gap_is_not_the_same_hand():
+    right = make_sign(15)
+    left = lose_wrists(make_sign(15, path=lambda t: (0.7, 0.5), hand="l"), range(15))
+    empty = [dict(f, hands=[]) for f in lose_wrists(make_sign(10), range(10))]
+    seen = visible(right + empty + left)
+    assert seen[1][:15].all() and seen[0][25:].all() and not seen[1][25:].any()
+
+
+@pytest.mark.parametrize("x,k", [(0.4, 1), (0.62, 0)])
+def test_hand_without_any_body_wrist_uses_the_side_of_the_body(x, k):
+    frames = make_sign(20, path=lambda t: (x, 0.4 - 0.05 * t))
+    seen = visible(lose_wrists(frames, range(20)))
+    assert seen[k].all() and not seen[1 - k].any()
 
 
 def test_hand_normalization_removes_position_and_size():

@@ -15,6 +15,7 @@ export function storageKey(mode) {
 }
 
 // 판정 응답(명세 5.3) → 기록 한 줄
+// policy: 이 시도를 고르게 한 정책. 추천과 다른 단어를 직접 골라 찍었으면 null (nextWord.js의 policyForAttempt)
 export function toAttempt({ result, sessionId, policy, now = new Date(), uuid = crypto.randomUUID() }) {
   const positionWrong = result.position.verdict === 'wrong'
   return {
@@ -45,7 +46,7 @@ export function isValidAttempt(a) {
     VERDICTS.has(a.shape_verdict) &&
     VERDICTS.has(a.position_verdict) &&
     VERDICTS.has(a.overall) &&
-    POLICIES.has(a.policy)
+    (a.policy === null || POLICIES.has(a.policy))
   )
 }
 

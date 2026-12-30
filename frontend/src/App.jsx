@@ -9,7 +9,7 @@ import { fetchWords, postJudge } from './lib/api.js'
 import { browserStorage, createGuestStore, storageKey, toAttempt } from './lib/guestRecords.js'
 import { toJudgeRequest } from './lib/keypoints.js'
 import { errorText } from './lib/messages.js'
-import { masteredIds, pickNext, policyFromUrl } from './lib/nextWord.js'
+import { masteredIds, pickNext, policyForAttempt, policyFromUrl } from './lib/nextWord.js'
 
 const USE_MOCK = import.meta.env.MODE === 'mock'
 
@@ -56,7 +56,9 @@ export default function App() {
     setJudge({ status: 'judging' })
     try {
       const result = await postJudge(toJudgeRequest({ wordId: captured.wordId, sessionId, capture: captured.capture }))
-      setAttempts(store.add(toAttempt({ result, sessionId, policy })))
+      // 추천한 단어를 찍었을 때만 정책을 남긴다 (직접 고른 단어는 null)
+      const attemptPolicy = policyForAttempt(policy, words, store.list(), captured.wordId)
+      setAttempts(store.add(toAttempt({ result, sessionId, policy: attemptPolicy })))
       setJudge({ status: 'done', result, elapsedMs: performance.now() - startedAt })
     } catch (err) {
       setJudge({ status: 'error', error: err, captured })
