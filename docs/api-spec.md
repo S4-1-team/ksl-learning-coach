@@ -43,6 +43,7 @@
 | 400 | `INVALID_REQUEST` | `word_id`·`capture` 외의 요청 형식이 틀림 (예: `session_id` 없음) |
 | 401 | `UNAUTHORIZED` | 회원 전용 API인데 토큰 없음·만료 |
 | 404 | `WORD_NOT_FOUND` | 없는 단어 |
+| 404 | `REFERENCE_NOT_FOUND` | 단어는 있지만 시범이 아직 없어 판정할 수 없음 |
 | 404 | `NOT_FOUND` | 없는 주소 |
 | 405 | `METHOD_NOT_ALLOWED` | 그 주소에서 쓸 수 없는 요청 방식 |
 | 422 | `UNPROCESSABLE_KEYPOINTS` | 형식은 맞지만 판정할 수 없는 입력 |
@@ -277,3 +278,4 @@ MVP 단어 수는 **50개로 확정**했다. (2026-12-27) 단어는 AI Hub에 �
 | 2026-12-29 | 수위가 틀려도 방향이 뚜렷하지 않으면 `direction`이 `null`일 수 있음을 추가 (기준선 A 수정) |
 | 2026-12-29 | v0.3: 서버 코드에 맞춰 오류 코드(`INVALID_REQUEST`, `NOT_FOUND`, `METHOD_NOT_ALLOWED`)와 값 제한(프레임 최대 300개, 좌표 -10~10, 손 `score` 0~1) 추가 |
 | 2026-12-30 | 처음 확인할 10개 단어에서 w07(걷다)을 w20(회사)으로 바꿈. 형식은 그대로 |
+| 2026-12-30 | 판정은 단어별 시범(`server/app/references/<단어 ID>.json`)과 비교. 시범이 없는 단어는 404 `REFERENCE_NOT_FOUND` |
