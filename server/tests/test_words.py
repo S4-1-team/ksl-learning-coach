@@ -1,10 +1,22 @@
 import json
 
+import pytest
 from fastapi.testclient import TestClient
 
-from server.app import main
+from server.app import judging, main
 
 client = TestClient(main.app)
+
+
+@pytest.fixture(autouse=True)
+def references(monkeypatch, tmp_path):
+    """모든 단어에 시범이 있는 폴더로 바꾼다. (목록은 파일이 있는지만 본다)"""
+    folder = tmp_path / "references"
+    folder.mkdir()
+    for word in main.load_words():
+        (folder / f"{word['id']}.json").touch()
+    monkeypatch.setattr(judging, "REFERENCE_DIR", folder)
+    return folder
 
 
 def test_words_status_code():
@@ -29,6 +41,14 @@ def test_words_sorted_by_order(tmp_path, monkeypatch):
 
     words = client.get("/api/v1/words").json()["words"]
     assert [word["id"] for word in words] == ["w01", "w02", "w03"]
+
+
+def test_words_without_reference_are_left_out(references):
+    for word in main.load_words():
+        if word["id"] not in ("w10", "w02"):
+            (references / f"{word['id']}.json").unlink()
+    words = client.get("/api/v1/words").json()["words"]
+    assert [word["id"] for word in words] == ["w02", "w10"]
 
 
 def test_words_are_the_agreed_50():
