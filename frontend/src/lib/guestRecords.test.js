@@ -94,6 +94,7 @@ test('깨진 JSON이나 다른 형식의 줄은 버리고 나머지는 씀', () 
   storage.setItem(key, JSON.stringify([good, { word_id: 'w01' }, null, { ...good, schema_version: 99 }]))
   assert.deepEqual(createGuestStore(storage, key).list(), [good])
   assert.equal(isValidAttempt({ ...good, policy: 'P9' }), false)
+  assert.equal(isValidAttempt({ ...good, policy: null }), true) // 직접 고른 단어
 })
 
 test('저장이 안 되는 브라우저에서도 이번 창에서는 기록이 남음', () => {

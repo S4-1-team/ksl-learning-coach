@@ -22,6 +22,13 @@ export function pickNext(policy, words, attempts) {
   return { wordId, again: wordId === last }
 }
 
+// 기록에 남길 정책 (명세 6절 "이 시도를 고르게 한 정책").
+// 촬영 전 기록으로 추천한 단어를 찍었을 때만 정책을 넣고, 직접 고른 다른 단어면 null.
+// 정책끼리 비교할 때 직접 고른 시도가 섞이지 않게 하기 위함 (#51 리뷰)
+export function policyForAttempt(policy, words, attemptsBefore, wordId) {
+  return pickNext(policy, words, attemptsBefore)?.wordId === wordId ? policy : null
+}
+
 // 단어별 습득 여부 (단어 고르기 목록에 표시)
 export function masteredIds(words, attempts) {
   const summary = summarize(attempts)
