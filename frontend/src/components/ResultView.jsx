@@ -4,6 +4,13 @@ import { useEffect, useRef } from 'react'
 import { describeResult } from '../lib/messages.js'
 
 // disabled: 카운트다운·촬영 중에는 버튼을 잠근다 (다른 단어로 판정되거나 결과가 섞이지 않게)
+// 같은 단어를 다시 권할 때 문구. 습득 전 단어가 하나만 남으면 맞아도 같은 단어가 추천된다 (#51 리뷰)
+const AGAIN_TEXT = {
+  correct: '한 번 더 연습해서 익혀 봐요.',
+  wrong: '틀린 부분을 한 번 더 연습해 봐요.',
+  hold: '같은 단어를 한 번 더 촬영해 봐요.',
+}
+
 // nextWord: 기록으로 추천한 다음 단어. nextAgain이면 방금 단어를 한 번 더 (P2)
 export default function ResultView({
   result,
@@ -48,7 +55,7 @@ export default function ResultView({
             다음 단어: {nextWord.gloss}
           </button>
         )}
-        {nextAgain && <span className="muted">틀린 부분을 한 번 더 연습해 봐요.</span>}
+        {nextAgain && <span className="muted">{AGAIN_TEXT[result.overall] ?? AGAIN_TEXT.wrong}</span>}
       </div>
     </section>
   )

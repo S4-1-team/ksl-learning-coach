@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { DEFAULT_POLICY, masteredIds, pickNext, policyFromUrl } from './nextWord.js'
+import { DEFAULT_POLICY, masteredIds, pickNext, policyForAttempt, policyFromUrl } from './nextWord.js'
 
 const words = [
   { id: 'w01', shape_group: '검지', position_zone: 'face' },
@@ -39,4 +39,13 @@ test('주소의 ?policy= 값, 없거나 틀리면 기본 정책', () => {
   assert.equal(policyFromUrl('?policy=p1'), 'P1')
   assert.equal(policyFromUrl('?policy=P9'), DEFAULT_POLICY)
   assert.equal(policyFromUrl(''), DEFAULT_POLICY)
+})
+
+test('기록의 정책: 추천한 단어를 찍었을 때만 넣고, 직접 고른 다른 단어면 null', () => {
+  assert.equal(policyForAttempt('P3', words, [], 'w01'), 'P3') // 기록이 없으면 첫 단어 추천
+  assert.equal(policyForAttempt('P3', words, [], 'w04'), null)
+  const before = [a('w01', 'wrong')]
+  assert.equal(policyForAttempt('P2', words, before, 'w01'), 'P2') // 틀린 단어 한 번 더
+  assert.equal(policyForAttempt('P3', words, before, 'w03'), 'P3') // 같은 수형 그룹
+  assert.equal(policyForAttempt('P3', words, before, 'w02'), null)
 })
