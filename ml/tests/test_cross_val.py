@@ -1,5 +1,7 @@
 """촬영자 교차검증 테스트 (가짜 키포인트). test 촬영자, 평가용 촬영자, 안 쓴 단어가 섞이지 않는지 본다."""
+import copy
 import csv
+import shutil
 from collections import Counter
 
 import pytest
@@ -60,7 +62,8 @@ def audited(data_dir):
 
     def spy_build(*args, **options):
         out = build(*args, **options)
-        log["built"].append((options["splits"], out[0]))
+        if options.get("synthetic", True):  # 실제 쌍 개수만 먼저 확인하는 호출은 뺀다
+            log["built"].append((options["splits"], out[0]))
         return out
 
     def spy_judge(samples, thresholds, models, inputs):
@@ -181,9 +184,9 @@ def test_summary_averages_seeds_then_signers():
     results = [fold(metrics(1, 1, 0, 2), metrics(2, 0, 0, 2)),  # 검출 0.5, 1.0
                fold(metrics(0, 4, 1, 1), metrics(1, 3, 1, 1)),  # 0, 0.25
                fold(metrics(0, 0, 0, 2), metrics(0, 0, 0, 2))]  # 오류 표본 없음
-    signers, average, low, high, by_seed = compare.cv_summary(results, "real", "seen", "shape", "A", "검출률")
+    signers, average, low, high, count, by_seed = compare.cv_summary(results, "real", "seen", "shape", "A", "검출률")
     assert signers == [0.75, 0.125, None]
-    assert (average, low, high, by_seed) == (0.4375, 0.125, 0.75, [0.25, 0.625])
+    assert (average, low, high, count, by_seed) == (0.4375, 0.125, 0.75, 2, [0.25, 0.625])
     assert compare.cv_summary(results, "real", "seen", "shape", "A", "오경보율")[0] == [0, 0.5, 0]
     assert compare.cv_summary(results, "real", "seen", "shape", "A", "균형 정확도")[0] == [0.875, 0.3125, None]
 
@@ -199,9 +202,99 @@ def test_report_and_cli(audited, capsys, monkeypatch, data_dir):
         for source in ("합성", "실제"):
             for element in ("수형", "수위"):
                 start = lines.index(f"[{words}, {source}] {element}")
-                assert lines[start + 1].split() == [*SIGNERS, "mean", "min", "max"]
+                assert lines[start + 1].split() == [*SIGNERS, "mean", "min", "max", "n"]
                 block = lines[start + 4:start + 19]
                 assert [x.strip() for x in block[::5]] == ["균형 정확도", "검출률", "오경보율"]
                 assert [x.split()[0] for x in block if x.startswith("    ")] == ["A", *compare.CV_MODELS] * 3
     with pytest.raises(SystemExit):
         compare.main(["--cv", "--final"])
+
+
+def test_only_words_trained_in_every_seed_count_as_seen(data_dir, tmp_path, monkeypatch, capsys):
+    # w00은 s01, s02만 찍었다. 학습 촬영자가 한 명뿐인 fold에서는 합성 학습 표본을 만들 수 없지만 평가 쌍은 만들 수 있다
+    # w03은 seed=1에서만 합성 학습 표본이 없다
+    root = tmp_path / "processed"
+    shutil.copytree(data_dir, root)
+    rows = [r for r in dataset.load_index(root) if r["word_id"] != "w00" or r["signer_id"] in ("s01", "s02")]
+    with open(root / "index.csv", "w", newline="", encoding="utf-8") as f:
+        csv.writer(f).writerows([dataset.INDEX_COLUMNS, *([r[c] for c in dataset.INDEX_COLUMNS] for r in rows)])
+    build, judge, judged, trained = dataset.build_dataset, compare._cv_metrics, [], []
+
+    def drop(*args, **options):
+        samples, report = build(*args, **options)
+        if options["splits"] == ("train", "val"):
+            if options["seed"] == 1:
+                samples = [s for s in samples if (s["word_id"], s["split"]) != ("w03", "train")
+                           or s["kind"] in dataset.REAL_KINDS]
+            trained.append({s["word_id"] for s in samples if s["split"] == "train" and s["kind"] in dataset.KINDS})
+        return samples, report
+
+    def spy(samples, *args):
+        judged.append(samples)
+        return judge(samples, *args)
+
+    monkeypatch.setattr(dataset, "build_dataset", drop)
+    monkeypatch.setattr(compare, "_cv_metrics", spy)
+    results = compare.run_cv(root, TAGS, seeds=(0, 1), max_epochs=1)
+    lost = set()
+    for i, fold in enumerate(results):
+        seen = trained[2 * i] & trained[2 * i + 1]
+        for j, samples in enumerate(judged[8 * i:8 * i + 8]):  # 시드마다 학습한 단어 합성·실제, 안 쓴 단어 합성·실제
+            words = set().union(*map(words_of, samples))
+            if j % 4 >= 2:
+                assert words <= set(fold["unseen"])
+            elif j % 4 == 0 and fold["signer"] not in ("s01", "s02"):
+                assert words == seen - {"w00"}  # 평가용 촬영자의 영상이 없으면 합성 평가 표본도 없다
+            else:
+                assert words == seen
+        gone = set(TAGS) - seen - set(fold["unseen"])
+        assert (fold["seen"], fold["excluded"]) == (sorted(seen), sorted(gone))
+        lost |= {(fold["signer"], w) for w in gone}
+    assert ("s02", "w00") in lost and ("s04", "w00") not in lost
+    assert {w for _, w in lost} == {"w00", "w03"}
+    compare.print_cv_report(results, (0, 1))
+    lines = [x for x in capsys.readouterr().out.splitlines() if "평가에서 뺀 단어" in x]
+    assert [x.split(": ")[1] for x in lines] == [", ".join(fold["excluded"]) or "없음" for fold in results]
+
+
+def test_fold_without_real_pairs_stops_before_training(data_dir, monkeypatch):
+    # 태그가 있는 단어가 둘뿐이면, 그중 하나를 안 쓰는 fold에는 다른 단어 쌍이 없어 실제 쌍이 0개다
+    tags = {w: TAGS[w] for w in ("w00", "w09")}
+    empty = [f"fold {i}/5 (평가 {fold['signer']})"
+             for i, fold in enumerate(compare.cv_folds(dataset.load_index(data_dir), tags), 1)
+             if set(tags) & set(fold["unseen"])]
+    assert 1 <= len(empty) <= 2
+    started = []
+    monkeypatch.setattr(train, "fit", lambda *args, **options: started.append(1))
+    with pytest.raises(ValueError, match="실제 학습 쌍이 0개") as error:
+        compare.run_cv(data_dir, tags, seeds=(0,))
+    assert not started and str(error.value).count("fold ") == len(empty) and all(x in str(error.value) for x in empty)
+
+
+def test_report_shows_real_pair_counts(audited, capsys):
+    results, log = audited
+    compare.print_cv_report(results, (0,))
+    lines = [x.strip() for x in capsys.readouterr().out.splitlines() if "실제 학습 쌍" in x]
+    want = []
+    for i in range(5):
+        real = [s for s in log["fit"][3 * i + 1][0] if s["kind"] in dataset.REAL_KINDS]
+        same = sum(s["user_word"] == s["word_id"] for s in real)
+        words = len({s["user_word"] for s in real})
+        assert same and words
+        want.append(f"seed=0 실제 학습 쌍: 같은 단어 {same}쌍, 다른 단어 {len(real) - same}쌍, 실제 쌍이 들어간 단어 {words}개")
+    assert lines == want
+
+
+def test_report_shows_how_many_signers_were_computed(audited, capsys):
+    results = copy.deepcopy(audited[0])
+    for m in results[1]["groups"]["real", "seen"]["metrics"]:  # s02만 수형 correct 쌍이 없다
+        m["shape", "A"] = metrics(1, 1, 0, 0)
+    compare.print_cv_report(results, (0,))
+    text = capsys.readouterr().out
+    assert "5명 기준" not in text
+    lines = text.splitlines()
+    start = lines.index("[학습한 단어, 실제] 수형")
+    assert lines[start + 1].split()[-1] == "n"
+    # 균형 정확도와 오경보율은 4명, 검출률은 5명. 칸은 모델 이름, 촬영자 5명, mean, min, max, n
+    rows = [x.split() for x in lines[start + 4:start + 19] if x.split()[0] == "A"]
+    assert [(r[2] == "-", r[9]) for r in rows] == [(True, "4/5"), (False, "5/5"), (True, "4/5")]

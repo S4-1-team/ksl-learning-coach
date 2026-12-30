@@ -208,6 +208,24 @@ def _cv_metrics(samples, thresholds, models, inputs):
     return out
 
 
+def _check_real_pairs(data_dir, folds, tags, seed):
+    """실제 학습 쌍이 0개인 fold가 있으면 ValueError. 쌍이 있는지는 시드와 상관없어서 한 시드만 본다."""
+    empty = []
+    for number, fold in enumerate(folds, 1):
+        samples, _ = dataset.build_dataset(data_dir, seed=seed, splits=("train",), rows=fold["fit_rows"],
+                                           real_pairs=True, tags=tags, synthetic=False)
+        if not samples:
+            empty.append(f"fold {number}/{CV_FOLDS} (평가 {fold['signer']})")
+    if empty:
+        raise ValueError(f"실제 학습 쌍이 0개인 fold가 있음: {', '.join(empty)}. 단어 태그와 학습 촬영자의 영상을 확인")
+
+
+def _trained_words(samples_by_seed):
+    """모든 시드에서 합성 학습 표본이 하나라도 만들어진 단어."""
+    return set.intersection(*({s["word_id"] for s in samples if s["split"] == "train" and s["kind"] in KINDS}
+                              for samples in samples_by_seed.values()))
+
+
 def _cv_inputs(samples):
     return {mode: train._inputs(samples, mode) for mode in {mode for mode, _ in CV_MODELS.values()}}
 
@@ -217,13 +235,20 @@ def run_cv(data_dir, tags, seeds=SEEDS, log=lambda text: None, **fit_options):
 
     반환: fold 목록. 각 fold의 groups는 {(source, words): {"counts", "skipped", "metrics"}}이고
     metrics는 시드 순서로 [{(요소, 모델): 지표}].
+    seen은 모든 시드에서 합성 학습 표본이 있는 단어, excluded는 안 쓴 단어가 아닌데 seen에서 빠진 단어로 평가하지 않는다.
+    real_pairs는 시드 순서로 real_pair_counts().
     """
     if not seeds:
         raise ValueError("시드가 하나 이상 필요함")
     results = []
-    for number, fold in enumerate(cv_folds(dataset.load_index(data_dir), tags), 1):
+    folds = cv_folds(dataset.load_index(data_dir), tags)
+    _check_real_pairs(data_dir, folds, tags, seeds[0])  # 오래 걸리는 학습을 시작하기 전에 모든 fold를 확인
+    for number, fold in enumerate(folds, 1):
         head = f"fold {number}/{CV_FOLDS} 평가 {fold['signer']}"
-        unseen = set(fold["unseen"])
+        built = {seed: dataset.build_dataset(data_dir, seed=seed, splits=("train", "val"), rows=fold["fit_rows"],
+                                             real_pairs=True, tags=tags)[0] for seed in seeds}
+        word_sets = {"seen": _trained_words(built), "unseen": set(fold["unseen"])}
+        excluded = {r["word_id"] for r in fold["fit_rows"] + fold["eval_rows"]} - set().union(*word_sets.values())
         calibration = fit.same_word_pairs(_load_videos(data_dir, fold["fit_rows"]))
         thresholds = fit.fit(calibration)
         videos = _load_videos(data_dir, fold["eval_rows"])
@@ -231,7 +256,7 @@ def run_cv(data_dir, tags, seeds=SEEDS, log=lambda text: None, **fit_options):
         refs = [v for v in videos if v["signer"] in fold["train"]]
         real = {}
         for words in CV_WORDS:  # 학습한 단어와 안 쓴 단어가 섞인 쌍은 만들지 않는다
-            u, r = ([v for v in side if (v["word"] in unseen) == (words == "unseen")] for side in (users, refs))
+            u, r = ([v for v in side if v["word"] in word_sets[words]] for side in (users, refs))
             pairs, skipped = measurable_pairs(real_pairs(u, r, tags))
             real[words] = pairs, skipped, _cv_inputs(pairs) if pairs else None
         log(f"{head}: A 임계값과 실제 쌍 거리 계산 끝 "
@@ -239,8 +264,7 @@ def run_cv(data_dir, tags, seeds=SEEDS, log=lambda text: None, **fit_options):
 
         groups, training_info = {}, []
         for seed in seeds:
-            samples, _ = dataset.build_dataset(data_dir, seed=seed, splits=("train", "val"), rows=fold["fit_rows"],
-                                               real_pairs=True, tags=tags)
+            samples = built[seed]
             stopping = [s for s in samples if s["split"] == "val"]
             models = {}
             for name, (mode, use_real) in CV_MODELS.items():
@@ -251,8 +275,7 @@ def run_cv(data_dir, tags, seeds=SEEDS, log=lambda text: None, **fit_options):
             target, _ = dataset.build_dataset(data_dir, seed=seed, splits=("test",), rows=fold["eval_rows"],
                                               include_raw=True)
             for words in CV_WORDS:
-                pairs, skipped = measurable_pairs(
-                    s for s in target if (s["word_id"] in unseen) == (words == "unseen"))
+                pairs, skipped = measurable_pairs(s for s in target if s["word_id"] in word_sets[words])
                 synthetic = pairs, skipped, _cv_inputs(pairs) if pairs else None
                 for source, (pairs, skipped, inputs) in (("synthetic", synthetic), ("real", real[words])):
                     group = groups.setdefault((source, words), {"counts": [], "skipped": [], "metrics": []})
@@ -261,6 +284,8 @@ def run_cv(data_dir, tags, seeds=SEEDS, log=lambda text: None, **fit_options):
                     group["metrics"].append(_cv_metrics(pairs, thresholds, models if pairs else {}, inputs))
             log(f"{head}: seed={seed} 끝")
         results.append({**{k: fold[k] for k in ("signer", "stop", "train", "unseen")}, "thresholds": thresholds,
+                        "seen": sorted(word_sets["seen"]), "excluded": sorted(excluded),
+                        "real_pairs": [dataset.real_pair_counts(built[seed]) for seed in seeds],
                         "calibration_skipped": sum(p["distance"] is None for p in calibration),
                         "training": training_info, "groups": groups})
     return results
@@ -280,13 +305,16 @@ def _mean(values):
 
 
 def cv_summary(results, source, words, element, model, metric):
-    """→ (촬영자별 시드 평균 목록, 5명 평균, 최저, 최고, 시드별 5명 평균 목록). 정의되지 않은 값은 None."""
+    """→ (촬영자별 시드 평균 목록, 평균, 최저, 최고, 값이 있는 촬영자 수, 시드별 평균 목록).
+
+    분모가 없어 정의되지 않은 값은 None이고 평균, 최저, 최고에서 뺀다.
+    """
     table = [[CV_METRICS[metric](m[element, model]) if (element, model) in m else None
               for m in fold["groups"][source, words]["metrics"]] for fold in results]
     signers = [_mean(row) for row in table]
     defined = [v for v in signers if v is not None]
     return (signers, _mean(signers), min(defined, default=None), max(defined, default=None),
-            [_mean(column) for column in zip(*table)])
+            len(defined), [_mean(column) for column in zip(*table)])
 
 
 def print_cv_report(results, seeds):
@@ -299,16 +327,20 @@ def print_cv_report(results, seeds):
         print(f"평가 {fold['signer']}: 멈출 시점 {fold['stop']}, 학습·시범 {', '.join(fold['train'])}, "
               f"A 임계값 수형 {th['shape']:.6g} 수위 {th['position']:.6g} (거리 측정 불가 {fold['calibration_skipped']}쌍 제외)")
         print(f"  안 쓴 단어: {', '.join(fold['unseen'])}")
+        print(f"  합성 학습 표본이 없는 시드가 있어 평가에서 뺀 단어: {', '.join(fold['excluded']) or '없음'}")
+        for seed, counts in zip(seeds, fold["real_pairs"]):
+            print(f"  seed={seed} 실제 학습 쌍: {dataset.format_real_pairs(counts)}")
         for info in fold["training"]:
             print(f"  seed={info['seed']} {info['model']} 학습 표본 {info['count']}개, {train.format_training(info)}")
-    print("\n촬영자별 값은 시드 평균, 평균·최저·최고는 촬영자 5명 기준. -는 분모가 없는 지표.")
+    print("\n촬영자별 값은 시드 평균. -는 분모가 없어 계산하지 못한 지표.")
+    print("mean, min, max는 값이 계산된 촬영자만 쓴 것이고, n은 그 촬영자 수/전체 촬영자 수.")
     print("diff: 합성만 학습, +real: 실제 영상 쌍을 더해 학습. 네 모델 모두 같은 쌍으로 평가함.")
     for words, words_name in CV_WORDS.items():
         for source, source_name in CV_SOURCES.items():
             groups = [fold["groups"][source, words] for fold in results]
             for e in train.ELEMENTS:
                 print(f"\n[{words_name}, {source_name}] {train.ELEMENT_NAMES[e]}")
-                print(f"  {'':<16}" + cells([*(f["signer"] for f in results), "mean", "min", "max"]))
+                print(f"  {'':<16}" + cells([*(f["signer"] for f in results), "mean", "min", "max", "n"]))
                 first = [g["metrics"][0][e, "A"] for g in groups]
                 print(f"  {'correct/wrong':<16}" + cells(
                     f"{m['false_alarm_rate']['denominator']}/{m['detection_rate']['denominator']}" for m in first)
@@ -318,9 +350,10 @@ def print_cv_report(results, seeds):
                 for metric in CV_METRICS:
                     print(f"  {metric}")
                     for model in ("A", *CV_MODELS):
-                        signers, average, low, high, by_seed = cv_summary(results, source, words, e, model, metric)
+                        *values, count, by_seed = cv_summary(results, source, words, e, model, metric)
                         spread = ", ".join(f"{s}: {'-' if v is None else f'{v:.1%}'}" for s, v in zip(seeds, by_seed))
-                        print(f"    {model:<14}" + cells([*signers, average, low, high]) + f"  시드별 평균 {spread}")
+                        print(f"    {model:<14}" + cells([*values[0], *values[1:], f"{count}/{len(results)}"])
+                              + f"  시드별 평균 {spread}")
 
 
 def _ratio(r):

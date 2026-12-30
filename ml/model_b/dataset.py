@@ -221,7 +221,7 @@ def _pick_real(word, same, others, tags, rng):
 
 
 def build_dataset(data_dir, seed=0, repeats=1, splits=SPLITS, *, include_raw=False, real_pairs=False, tags=None,
-                  rows=None):
+                  rows=None, synthetic=True):
     """data_dir의 영상으로 표본을 만든다. 영상 하나당 최대 repeats × 4종류.
 
     splits: 표본을 만들 split. 나머지 split의 영상은 읽지 않는다 (시범으로 쓰는 train은 늘 읽음).
@@ -231,6 +231,7 @@ def build_dataset(data_dir, seed=0, repeats=1, splits=SPLITS, *, include_raw=Fal
       kind는 REAL_KINDS, word_id는 시범의 단어이고 user_word가 더 있다. 정답을 모르는 요소는 라벨 키가 없다.
     tags: {단어: shape_group과 position_zone이 있는 dict}. real_pairs에 필요하다.
     rows: load_index()와 같은 모양의 행 목록. 주면 index.csv 대신 이 행과 split만 쓴다 (교차검증용).
+    synthetic: False면 합성 표본을 만들지 않는다. 실제 쌍 개수만 빨리 확인할 때 쓴다.
 
     반환: (samples, report)
     samples: 표본 dict 목록
@@ -281,7 +282,7 @@ def build_dataset(data_dir, seed=0, repeats=1, splits=SPLITS, *, include_raw=Fal
         if not choices:
             report["unfit_ref"][word, row["split"]] += 1
             continue
-        for i in range(repeats):
+        for i in range(repeats if synthetic else 0):
             ref_key = choices[_rng(seed, *key, i, "ref").integers(len(choices))]
             for kind in KINDS:
                 try:
@@ -332,6 +333,17 @@ def build_dataset(data_dir, seed=0, repeats=1, splits=SPLITS, *, include_raw=Fal
     return samples + real, report
 
 
+def real_pair_counts(samples):
+    """표본에 들어 있는 실제 쌍의 {"same": 같은 단어 쌍 수, "other": 다른 단어 쌍 수, "words": 사용자 영상의 단어 수}."""
+    kinds = Counter(s["kind"] for s in samples)
+    return {"same": kinds["real_same"], "other": kinds["real_other"],
+            "words": len({s["user_word"] for s in samples if s["kind"] in REAL_KINDS})}
+
+
+def format_real_pairs(counts):
+    return f"같은 단어 {counts['same']}쌍, 다른 단어 {counts['other']}쌍, 실제 쌍이 들어간 단어 {counts['words']}개"
+
+
 def format_report(samples, report, splits=SPLITS):
     """표본 수와 빠진 수 요약 (개수만, 좌표 없음). splits: build_dataset()에 준 것과 같게."""
     made = Counter((s["split"], s["kind"]) for s in samples)
@@ -339,8 +351,7 @@ def format_report(samples, report, splits=SPLITS):
     for split in splits:
         lines.append(f"  {split}: " + ", ".join(f"{k} {made[split, k]}" for k in KINDS))
     if "real_unbalanced" in report:
-        lines.append("실제 영상 쌍 (train): " + ", ".join(
-            f"{title} {sum(s['kind'] == kind for s in samples)}" for kind, title in zip(REAL_KINDS, ("같은 단어", "다른 단어"))))
+        lines.append("실제 영상 쌍 (train): " + format_real_pairs(real_pair_counts(samples)))
         lines.append(f"correct와 wrong 수를 맞출 수 없어 실제 쌍에서 빠진 영상 {sum(report['real_unbalanced'].values())}개")
     for name, title in (("skipped", "합성하지 못해 빠진 표본"),
                         ("shape_hidden", "수형 오류가 시범과 함께 보이는 구간에 드러나지 않아 빠진 표본"),

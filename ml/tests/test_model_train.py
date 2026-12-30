@@ -325,3 +325,13 @@ def test_cli_real_pairs_only_change_training(data_dir, monkeypatch, tmp_path):
         main(["--data", str(data_dir), "--inputs", "diff", *extra])
     (off, off_val), (on, on_val) = ([[s["kind"] for s in part] for part in pair] for pair in seen)
     assert on[:len(off)] == off and set(on[len(off):]) == {"real_same", "real_other"} and on_val == off_val
+
+
+def test_cli_real_pairs_stops_when_there_are_none(data_dir, monkeypatch, tmp_path, capsys):
+    words = tmp_path / "words.json"  # 태그가 비어 있어 다른 단어 쌍의 정답을 모른다
+    words.write_text('[{"id": "w01", "shape_group": "", "position_zone": ""}]', encoding="utf-8")
+    started = []
+    monkeypatch.setattr(train_module, "run", lambda *args: started.append(1))
+    with pytest.raises(SystemExit):
+        main(["--data", str(data_dir), "--inputs", "diff", "--real-pairs", "--words", str(words)])
+    assert not started and "실제 영상 쌍이 0개" in capsys.readouterr().err

@@ -32,7 +32,7 @@ if __package__ in (None, ""):  # python ml/model_b/train.py 로 실행할 때
 from eval.metrics import compute_metrics, grouped_metrics  # noqa: E402
 from eval.split import SPLITS  # noqa: E402
 from judge.fit import load_tags  # noqa: E402
-from model_b.dataset import build_dataset, format_report  # noqa: E402
+from model_b.dataset import build_dataset, format_report, real_pair_counts  # noqa: E402
 from model_b.inputs import COMPARE_INPUTS, INPUTS, make_input  # noqa: E402
 from model_b.model import ModelB  # noqa: E402
 
@@ -242,6 +242,8 @@ def main(argv=None):
     samples, report = build_dataset(a.data, a.seed, a.repeats, splits, real_pairs=a.real_pairs,
                                     tags=load_tags(a.words) if a.real_pairs else None)
     print(format_report(samples, report, splits))
+    if a.real_pairs and not real_pair_counts(samples)["same"]:
+        ap.error("--real-pairs를 켰지만 학습에 넣을 실제 영상 쌍이 0개임 (단어 태그와 train 촬영자의 영상을 확인)")
     out = run(samples, a.inputs, a.seed, a.final)
     for mode, r in out["results"].items():
         print(f"\n[val] {mode}{NOTES.get(mode, '')}\n  {format_training(r)}")
