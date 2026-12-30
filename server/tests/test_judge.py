@@ -1,15 +1,29 @@
 """POST /api/v1/judge 테스트. 좌표는 ml/tests/synth.py로 만든 가짜 동작이다."""
 import json
+import shutil
 
 import pytest
 from fastapi.testclient import TestClient
 
 from ml.tests.synth import H, W, make_sign
-from server.app import main
+from server.app import judging, main
 
 client = TestClient(main.app)
 
+APP_DIR = judging.REFERENCE_DIR.parent
+REAL_REFERENCES = sorted(judging.REFERENCE_DIR.glob("*.json"))
+
 BODY_KEYS = ["nose", "l_shoulder", "r_shoulder", "l_elbow", "r_elbow", "l_wrist", "r_wrist"]
+
+
+@pytest.fixture(autouse=True)
+def references(monkeypatch, tmp_path):
+    """시범 폴더를 테스트용으로 바꾼다. w01의 시범만 있고, make_request()의 기본 동작과 같다."""
+    shutil.copy(APP_DIR / "sample_reference.json", tmp_path / "w01.json")
+    monkeypatch.setattr(judging, "REFERENCE_DIR", tmp_path)
+    judging.load_reference.cache_clear()
+    yield tmp_path
+    judging.load_reference.cache_clear()
 
 
 def make_request(n=30, **sign_options):
@@ -118,6 +132,41 @@ def test_overall_verdict(shape, position, expected):
     from server.app.judging import overall_verdict
 
     assert overall_verdict(shape, position) == expected
+
+
+# ---------- 단어별 시범 ----------
+
+
+def test_each_word_uses_its_own_reference(references):
+    # w02의 시범은 손이 0.2 아래에 있다. 같은 촬영이라도 단어에 따라 결과가 달라야 한다
+    low = make_request(path=lambda t: (0.45 - 0.05 * t, 0.45 - 0.1 * t + 0.2))
+    (references / "w02.json").write_text(json.dumps(low["capture"]), encoding="utf-8")
+    body = make_request()
+    assert judge_ok(body)["overall"] == "correct"
+    body["word_id"] = "w02"
+    result = judge_ok(body)
+    assert (result["word_id"], result["overall"]) == ("w02", "wrong")
+    assert result["position"]["direction"] == "down"
+
+
+def test_word_without_reference(references):
+    body = make_request()
+    body["word_id"] = "w02"
+    assert_error(post(body), 404, "REFERENCE_NOT_FOUND")
+    # 시범을 넣으면 서버를 다시 켜지 않아도 판정된다
+    shutil.copy(references / "w01.json", references / "w02.json")
+    assert judge_ok(body)["overall"] == "correct"
+
+
+@pytest.mark.parametrize("path", REAL_REFERENCES, ids=lambda p: p.stem)
+def test_real_reference_judges_itself_correct(monkeypatch, path):
+    """저장소의 시범 파일을 그대로 보내면 모두 맞음이어야 한다."""
+    monkeypatch.setattr(judging, "REFERENCE_DIR", APP_DIR / "references")
+    reference = json.loads(path.read_text(encoding="utf-8"))
+    assert reference["word_id"] == path.stem
+    capture = {key: reference[key] for key in ("fps", "width", "height", "frames")}
+    result = judge_ok({"word_id": path.stem, "session_id": "test-session", "capture": capture})
+    assert result["overall"] == "correct"
 
 
 # ---------- 오류 ----------
@@ -240,7 +289,7 @@ def test_unknown_url_and_method_use_same_error_shape():
 
 
 def test_unexpected_error_hides_coordinates(monkeypatch, caplog):
-    def broken(capture):
+    def broken(word_id, capture):
         raise RuntimeError("좌표 0.123456")
 
     monkeypatch.setattr(main, "judge_capture", broken)
