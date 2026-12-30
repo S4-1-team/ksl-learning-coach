@@ -33,6 +33,8 @@ pip install -r ml/requirements.txt
 python -m pytest ml/tests
 ```
 
+AI Hub 변환 결과는 기본으로 저장소 안 `data/processed`에 저장됩니다. 저장소가 OneDrive·iCloud처럼 자동으로 클라우드에 올라가는 폴더에 있으면 데이터가 밖으로 나가므로, `judge/aihub.py`를 실행할 때 `--out`으로 다른 폴더를 정합니다.
+
 모델 B 학습에는 PyTorch가 더 필요합니다. 없으면 `tests/test_model_train.py`와 `tests/test_compare.py`를 건너뜁니다.
 
 ```bash

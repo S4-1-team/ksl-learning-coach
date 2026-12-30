@@ -26,7 +26,7 @@ if __package__ in (None, ""):  # python ml/judge/fit.py 로 실행할 때
 
 from eval.metrics import compute_metrics  # noqa: E402
 from eval.split import SPLITS  # noqa: E402
-from judge.baseline_a import THRESHOLD_QUANTILE, UNCERTAIN_MARGIN, fit_threshold, measure  # noqa: E402
+from judge.baseline_a import THRESHOLD_QUANTILE, UNCERTAIN_MARGIN, BadReference, fit_threshold, measure  # noqa: E402
 
 ELEMENTS = ("shape", "position")
 TAGS = {"shape": "shape_group", "position": "position_zone"}
@@ -60,13 +60,15 @@ def load_samples(data_dir):
 
 
 def compare(user, ref):
-    """한 쌍의 거리. 입력 상태 때문에 보류되면 distance는 None."""
+    """한 쌍의 거리. 입력 상태 때문에 보류되면 distance는 None. 좌표에 NaN이 있으면 어느 쌍인지 적어 ValueError."""
     pair = {"word": ref["word"], "user_word": user["word"], "user": user["signer"], "ref": ref["signer"],
             "distance": None, "reason": None}
     try:
         distance, _, reason = measure(user["raw"], ref["raw"])
-    except ValueError:  # 시범으로 쓸 수 없는 영상 (손이나 어깨가 충분히 안 보임)
+    except BadReference:
         return dict(pair, reason="BAD_REFERENCE")
+    except ValueError as exc:
+        raise ValueError(f"사용자 {user['word']}/{user['signer']}, 시범 {ref['word']}/{ref['signer']}: {exc}") from exc
     return dict(pair, distance=distance, reason=reason)
 
 
@@ -185,12 +187,12 @@ def main(argv=None):
         ap.error(f"{a.ref} 촬영자가 없음 (있는 촬영자: {', '.join(signers) or '없음'})")
     if len(signers) < 2:
         ap.error("촬영자가 2명 이상 있어야 함")
-    same = same_word_pairs(samples, a.ref)
     try:
+        same = same_word_pairs(samples, a.ref)
         th = fit(same, a.quantile)
+        result = evaluate(same, other_word_pairs(samples, tags, a.ref), tags, a.quantile)
     except ValueError as exc:
         ap.error(str(exc))
-    result = evaluate(same, other_word_pairs(samples, tags, a.ref), tags, a.quantile)
 
     name = lambda w: tags[w]["gloss"] if w in tags else w
     ok = [p["distance"] for p in same if p["distance"]]

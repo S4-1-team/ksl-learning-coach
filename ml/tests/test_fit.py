@@ -115,6 +115,19 @@ def test_unusable_pairs_are_reported_not_counted(samples):
         fit.fit([p for p in pairs if p["reason"]])
 
 
+@pytest.mark.parametrize("broken", ["user", "ref"])
+def test_nan_is_an_error_not_a_bad_reference(samples, broken):
+    # 좌표가 깨진 것을 시범 문제로 세면 조용히 빠져서 알 수 없다
+    pair = {"user": samples[0], "ref": next(s for s in samples if s["word"] == samples[0]["word"]
+                                            and s["signer"] != samples[0]["signer"])}
+    raw = dict(pair[broken]["raw"], hand_shape_raw=pair[broken]["raw"]["hand_shape_raw"].copy())
+    raw["hand_shape_raw"][5] = np.nan
+    pair[broken] = dict(pair[broken], raw=raw)
+    names = "사용자 {word}/{signer}".format(**pair["user"]) + ", 시범 {word}/{signer}".format(**pair["ref"])
+    with pytest.raises(ValueError, match=f"{names}: .*NaN"):
+        fit.compare(pair["user"], pair["ref"])
+
+
 def test_bad_reference_is_not_counted_as_hold(samples):
     pairs, other = fit.same_word_pairs(samples), fit.other_word_pairs(samples, TAGS)
     before = fit.evaluate(pairs, other, TAGS)
