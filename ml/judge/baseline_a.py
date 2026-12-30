@@ -13,7 +13,8 @@ from .preprocess import BODY_KEYS, N_HAND, hand_visible, position_valid
 
 # 잠정값 (상수 하나로 두고 문서에 "잠정"으로 적는다)
 MIN_FRAMES = 10  # 손이 보이는 프레임이 이보다 적으면 TOO_FEW_FRAMES
-VISIBLE_RATIO_MIN = 0.5  # 이 비율보다 적게 보이면 BODY/HAND_NOT_VISIBLE
+VISIBLE_RATIO_MIN = 0.5  # 동작 구간에서 이 비율보다 적게 보이면 BODY/HAND_NOT_VISIBLE
+LENGTH_RATIO_MIN = 0.4  # 손이 보인 프레임이 시범의 이 비율보다 적으면 동작을 많이 놓친 것으로 봄 (HAND_NOT_VISIBLE)
 HAND_SCORE_MIN = 0.5  # 손 신뢰도 평균이 이보다 낮으면 LOW_QUALITY
 UNCERTAIN_MARGIN = 0.1  # 거리가 임계값 ±10% 안이면 UNCERTAIN
 ACTIVE_HAND_RATIO = 0.5  # 시범에서 이 비율 이상 보이는 손만 판정 대상
@@ -107,14 +108,30 @@ def direction(user_pos, ref_pos, path):
     return "right" if dx > 0 else "left"
 
 
-def _hold_reason(user_raw, hands):
-    """입력 상태로 정해지는 보류 사유 (UNCERTAIN 제외). 없으면 None."""
-    mask = user_raw["mask_raw"]
-    if len(mask) == 0:
+def _sign_span(mask, hands):
+    """판정하는 손이 처음 보인 프레임부터 마지막으로 보인 프레임까지. 한 번도 안 보이면 전체."""
+    seen = np.flatnonzero(np.any([hand_visible(mask, k) for k in hands], axis=0))
+    return slice(seen[0], seen[-1] + 1) if len(seen) else slice(None)
+
+
+def _hold_reason(user_raw, ref_raw, hands):
+    """입력 상태로 정해지는 보류 사유 (UNCERTAIN 제외). 없으면 None.
+
+    보이는 비율은 동작 구간에서만 잰다. 촬영은 5초 동안 이어져서, 손을 올리기 전과 내린 뒤까지 세면
+    2초짜리 동작을 제대로 해도 HAND_NOT_VISIBLE이 된다.
+    """
+    full = user_raw["mask_raw"]
+    if len(full) == 0:
         return "TOO_FEW_FRAMES"
+    mask = full[_sign_span(full, hands)]
     if mask[:, _SHOULDERS].all(axis=1).mean() < VISIBLE_RATIO_MIN:
         return "BODY_NOT_VISIBLE"
     if any(hand_visible(mask, k).mean() < VISIBLE_RATIO_MIN for k in hands):
+        return "HAND_NOT_VISIBLE"
+    # 잘라낸 앞뒤가 쉬는 시간이 아니라 손을 놓친 구간이면, 남은 부분만으로 틀렸다고 하지 않는다
+    if len(mask) < len(full) and any(
+        hand_visible(mask, k).sum() < LENGTH_RATIO_MIN * hand_visible(ref_raw["mask_raw"], k).sum() for k in hands
+    ):
         return "HAND_NOT_VISIBLE"
     if any(hand_visible(mask, k).sum() < MIN_FRAMES for k in hands):
         return "TOO_FEW_FRAMES"
@@ -142,7 +159,7 @@ def measure(user_raw, ref_raw):
     if any(position_valid(ref_raw, k).sum() < MIN_FRAMES for k in hands):
         raise BadReference(f"시범 동작에서 어깨와 손이 함께 보이는 프레임이 {MIN_FRAMES}개보다 적음")
 
-    reason = _hold_reason(user_raw, hands)
+    reason = _hold_reason(user_raw, ref_raw, hands)
     if reason:
         return None, None, reason
 
