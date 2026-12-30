@@ -1,5 +1,6 @@
 // 연습할 단어 고르기 (GET /api/v1/words, 명세 5.2). 목록은 서버가 order 순서로 준다
-export default function WordPicker({ words, error, value, onChange, onReload, disabled }) {
+// mastered: 습득한 단어 id (최근 5회 중 4회 이상 맞음, 수형·수위 둘 다)
+export default function WordPicker({ words, error, value, mastered, onChange, onReload, disabled }) {
   if (error) {
     return (
       <div className="word-picker notice-box">
@@ -18,6 +19,7 @@ export default function WordPicker({ words, error, value, onChange, onReload, di
         {words.map((word) => (
           <option key={word.id} value={word.id}>
             {word.order}. {word.gloss}
+            {mastered?.has(word.id) ? ' (습득)' : ''}
           </option>
         ))}
       </select>
