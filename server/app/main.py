@@ -13,7 +13,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
-from .judging import judge_capture
+from .judging import ReferenceNotFound, has_reference, judge_capture
 from .schemas import JudgeRequest
 
 logger = logging.getLogger(__name__)
@@ -93,8 +93,12 @@ def health() -> dict[str, str]:
 
 @app.get("/api/v1/words")
 def get_words() -> dict[str, list[dict]]:
-    """학습할 단어 목록을 order 순서대로 돌려준다. (docs/api-spec.md 5.2)"""
-    return {"words": sorted(load_words(), key=lambda word: word["order"])}
+    """학습할 수 있는 단어 목록을 order 순서대로 돌려준다. (docs/api-spec.md 5.2)
+
+    시범이 없는 단어는 뺀다. 넣으면 판정할 수 없는 단어가 계속 추천되어 다음 단어로 넘어가지 못한다.
+    """
+    words = [word for word in load_words() if has_reference(word["id"])]
+    return {"words": sorted(words, key=lambda word: word["order"])}
 
 
 @app.post("/api/v1/judge")
@@ -106,7 +110,9 @@ def post_judge(request: JudgeRequest) -> dict:
         raise ApiError(404, "WORD_NOT_FOUND", "없는 단어입니다")
 
     try:
-        result = judge_capture(request.capture)
+        result = judge_capture(request.word_id, request.capture)
+    except ReferenceNotFound:
+        raise ApiError(404, "REFERENCE_NOT_FOUND", "시범이 아직 없는 단어입니다") from None
     except Exception as exc:
         # 그대로 두면 uvicorn이 오류 문장까지 로그에 찍으므로, 여기서 잡아 안전한 내용만 남긴다
         log_error(exc)
