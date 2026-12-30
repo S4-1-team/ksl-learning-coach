@@ -146,12 +146,16 @@ def test_unknown_split_choice_is_error(tmp_path, splits):
 
 
 def test_sample_keeps_hands_to_judge(tmp_path):
-    root = write_data(tmp_path)
-    for signer in SIGNERS:  # w02만 왼손 단어
-        frames = make_sign(hand="l", path=lambda t: (0.55 + 0.05 * t, 0.45 - 0.1 * t))
-        save_npz(root / "w02" / f"{signer}_1.npz", preprocess_sequence(frames, W, H))
+    root = write_data(tmp_path, words=("w01", "w02", "w03"))
+    left = make_sign(hand="l", path=lambda t: (0.55 + 0.05 * t, 0.45 - 0.1 * t))
+    both = [{"body": {**r["body"], "l_wrist": l["body"]["l_wrist"]}, "hands": r["hands"] + l["hands"]}
+            for r, l in zip(make_sign(), left)]
+    for word, frames in (("w02", left), ("w03", both)):  # w01은 오른손, w02는 왼손, w03은 양손 단어
+        for signer in SIGNERS:
+            save_npz(root / word / f"{signer}_1.npz", preprocess_sequence(frames, W, H))
     samples, _ = build_dataset(root, seed=0)
-    assert {(s["word_id"], tuple(s["hands"])) for s in samples} == {("w01", (1,)), ("w02", (0,))}
+    assert {(s["word_id"], tuple(s["hands"])) for s in samples} == {
+        ("w01", (1,)), ("w02", (0,)), ("w03", (0, 1))}
 
 
 def test_repeats_make_different_samples(tmp_path):

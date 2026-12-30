@@ -91,38 +91,80 @@ def test_diff_sees_left_hand(which):
     # 왼손만 0.1 낮고 손가락을 굽혔다. 양손 단어의 오른손은 시범과 같다
     user, ref = side(which, dy={"l": 0.1}, bend={"l": 0.3}), side(which)
     x = make_input(sample(user, ref, which), "diff")
-    assert x[POSITION["l"]][1].mean() > 0.1 and np.abs(x[SHAPE["l"]]).max() > 0.1
+    assert x[POSITION["l"]][1].mean() > 0.1
+    points, angles = x[SHAPE["l"]][:42], x[SHAPE["l"]][42:]
+    assert len(angles) == 15
+    assert np.abs(points).max() > 0.1 and np.abs(angles).max() > 0.05  # 각도는 180으로 나눈 값 (0.05 = 9도)
     assert x[MASKS["l"]].all()
     assert not x[SHAPE["r"]].any() and not x[POSITION["r"]].any()
     assert x[MASKS["r"]].all() == (which == "lr")
 
 
-def test_masks_mark_unseen_frames():
-    user, ref = side(hidden=range(0, 8)), side(no_shoulder=range(24, 32))
-    s = sample(user, ref)
+@pytest.mark.parametrize("which", HANDS)
+def test_masks_mark_unseen_frames(which):
+    s = sample(side(which, hidden=range(0, 8)), side(which, no_shoulder=range(24, 32)), which)
     seen_user, seen_ref = np.zeros((4, 32)), np.zeros((4, 32))  # [왼손 보임, 왼손 수위, 오른손 보임, 오른손 수위]
-    seen_user[2:, 8:] = 1
-    seen_ref[2], seen_ref[3, :24] = 1, 1
+    for k in HANDS[which]:
+        seen_user[2 * k:2 * k + 2, 8:] = 1
+        seen_ref[2 * k], seen_ref[2 * k + 1, :24] = 1, 1
+        for seen, key in ((seen_user, "user"), (seen_ref, "ref")):  # 기대값이 표본의 원래 마스크와도 같다
+            np.testing.assert_array_equal(seen[2 * k], s[key]["mask"][:, k * 21])
+            np.testing.assert_array_equal(seen[2 * k + 1], s[key]["position_valid"][:, k])
     np.testing.assert_array_equal(make_input(s, "mask_only"), np.concatenate([seen_user, seen_ref]))
     np.testing.assert_array_equal(make_input(s, "user_only")[118:], seen_user)
     np.testing.assert_array_equal(make_input(s, "ref_only")[118:], seen_ref)
+    pair = make_input(s, "pair")
+    np.testing.assert_array_equal(pair[118:122], seen_user)
+    np.testing.assert_array_equal(pair[240:], seen_ref)
     diff = make_input(s, "diff")  # 시범 시간축: 시범이 보이는 프레임에만 값이 있다
     np.testing.assert_array_equal(diff[118:], seen_ref)
-    assert not diff[POSITION["r"], 24:].any()
+    for h in which:
+        assert not diff[POSITION[h], 24:].any()
+
+
+def test_two_hand_masks_keep_left_and_right():
+    # 두 손이 가려지는 프레임이 서로 다르고, 사용자와 시범도 다르다. 좌우가 바뀌면 드러난다
+    user = side("lr", only={"l": range(0, 20), "r": range(10, 32)}, no_shoulder=range(28, 32))
+    ref = side("lr", only={"l": range(5, 32), "r": range(0, 16)}, no_shoulder=range(0, 3))
+    s = sample(user, ref, "lr")
+    # 손마다 [손이 보이는 구간, 수위가 유효한 구간]: 왼손, 오른손 순서
+    spans = {"user": [(0, 20), (0, 20), (10, 32), (10, 28)], "ref": [(5, 32), (5, 32), (0, 16), (3, 16)]}
+    want = {key: np.array([[a <= i < b for i in range(32)] for a, b in v]) for key, v in spans.items()}
+    for key in want:
+        for k in HANDS["lr"]:
+            np.testing.assert_array_equal(s[key]["mask"][:, k * 21], want[key][2 * k])
+            np.testing.assert_array_equal(s[key]["position_valid"][:, k], want[key][2 * k + 1])
+    both = np.concatenate([want["user"], want["ref"]])
+    pair = make_input(s, "pair")
+    np.testing.assert_array_equal(make_input(s, "mask_only"), both)
+    np.testing.assert_array_equal(np.concatenate([pair[118:122], pair[240:]]), both)
+    np.testing.assert_array_equal(make_input(s, "user_only")[118:], want["user"])
+    np.testing.assert_array_equal(make_input(s, "ref_only")[118:], want["ref"])
+    np.testing.assert_array_equal(make_input(s, "diff")[118:], want["ref"])  # 시범 시간축
 
 
 def test_diff_with_hand_never_seen_is_zero():
     assert not make_input(sample(side(hidden=range(32)), side()), "diff").any()
 
 
-def test_pair_is_user_then_ref():
-    s = sample(side(dy=0.2), side(bend=0.3))
-    user, ref = make_input(s, "user_only"), make_input(s, "ref_only")
-    np.testing.assert_array_equal(make_input(s, "pair"), np.concatenate([user, ref]))
-    for x, key in ((user, "user"), (ref, "ref")):
-        np.testing.assert_allclose(x[POSITION["r"]].T, s[key]["position"][:, 1], atol=1e-6)
-        np.testing.assert_allclose(x[SHAPE["r"]][:42].T, s[key]["hand_shape"][:, 1].reshape(32, 42), atol=1e-6)
-        np.testing.assert_allclose(x[SHAPE["r"]][42:].T * 180, s[key]["hand_angle"][:, 1], atol=1e-3)
+@pytest.mark.parametrize("which", HANDS)
+def test_pair_is_user_then_ref(which):
+    # 사용자와 시범, 왼손과 오른손의 값이 모두 다르다. 안 보이는 프레임도 있어 마스크도 서로 다르다
+    s = sample(side(which, dy={"l": 0.1, "r": 0.2}, bend={"l": 0.2}, hidden=range(0, 8)),
+               side(which, bend={"l": 0.1, "r": 0.3}, no_shoulder=range(24, 32)), which)
+    pair, user, ref = (make_input(s, mode) for mode in ("pair", "user_only", "ref_only"))
+    np.testing.assert_array_equal(pair, np.concatenate([user, ref]))
+    for x, key in ((pair[:122], "user"), (pair[122:], "ref"), (user, "user"), (ref, "ref")):
+        want = s[key]
+        for h, k in (("l", 0), ("r", 1)):
+            if h not in which:
+                assert not x[SHAPE[h]].any() and not x[POSITION[h]].any() and not x[MASKS[h]].any()
+                continue
+            assert all(want[name][:, k].any() for name in ("hand_shape", "hand_angle", "position", "position_valid"))
+            np.testing.assert_allclose(x[SHAPE[h]][:42].T, want["hand_shape"][:, k].reshape(32, 42), atol=1e-6)
+            np.testing.assert_allclose(x[SHAPE[h]][42:].T * 180, want["hand_angle"][:, k], atol=1e-3)
+            np.testing.assert_allclose(x[POSITION[h]].T, want["position"][:, k], atol=1e-6)
+            np.testing.assert_array_equal(x[MASKS[h]], [want["mask"][:, k * 21], want["position_valid"][:, k]])
 
 
 def test_controls_do_not_see_what_they_should_not():
