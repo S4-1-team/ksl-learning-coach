@@ -63,7 +63,8 @@ MediaPipe가 뽑은 좌표를 **가공하지 않은 원본 그대로** 보낸다
 - 못 찾은 손은 `hands` 목록에 넣지 않는다. 손이 하나도 없으면 `[]`
 - **값 제한**: 벗어나면 400 `INVALID_FRAMES`
   - 프레임(`frames`): 1~300개
-  - 좌표(손 `[x, y, z]`, 몸 `[x, y, z, visibility]`의 모든 값): -10~10. 화면 밖으로 조금 나간 좌표는 받는다
+  - 좌표(손과 몸의 `x`, `y`, `z`): -10~10. 화면 밖으로 조금 나간 좌표는 받는다
+  - 몸 `visibility`: 0~1
   - 손 `score`: 0~1 (PR #42)
 
 ```json
@@ -247,7 +248,7 @@ MVP 단어 수는 **50개로 확정**했다. (2026-12-27) 단어는 AI Hub에 �
 | `position_direction` | TEXT | 수위가 틀렸을 때 방향, 아니면 NULL |
 | `overall` | TEXT | 종합 판정 |
 | `hold_reason` | TEXT | 보류 이유, 아니면 NULL |
-| `policy` | TEXT | 이 시도를 고르게 한 정책 (`P1`~`P3`) |
+| `policy` | TEXT | 이 시도를 고르게 한 정책 (`P1`~`P3`). 추천한 단어가 아니라 직접 고른 단어를 찍었으면 NULL |
 
 `users` (최소): `id`, `email` 또는 `username`, `password_hash`, `created_at`
 
@@ -279,3 +280,4 @@ MVP 단어 수는 **50개로 확정**했다. (2026-12-27) 단어는 AI Hub에 �
 | 2026-12-29 | v0.3: 서버 코드에 맞춰 오류 코드(`INVALID_REQUEST`, `NOT_FOUND`, `METHOD_NOT_ALLOWED`)와 값 제한(프레임 최대 300개, 좌표 -10~10, 손 `score` 0~1) 추가 |
 | 2026-12-30 | 처음 확인할 10개 단어에서 w07(걷다)을 w20(회사)으로 바꿈. 형식은 그대로 |
 | 2026-12-30 | 판정은 단어별 시범(`server/app/references/<단어 ID>.json`)과 비교. 시범이 없는 단어는 단어 목록에서 빠지고, 판정을 요청하면 404 `REFERENCE_NOT_FOUND` |
+| 2026-12-30 | 몸 `visibility` 값 제한을 -10~10에서 0~1로 좁힘. `policy`는 직접 고른 단어를 찍었으면 NULL임을 추가 |
