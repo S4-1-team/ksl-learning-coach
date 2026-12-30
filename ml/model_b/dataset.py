@@ -19,6 +19,11 @@
 - 표본의 split은 사용자 촬영자의 split을 따른다
 - 사용자와 시범을 따로 32프레임으로 재표본화해 둘 다 돌려준다. 입력 방식(쌍 그대로 / DTW 정렬 후 차이)은
   여기서 정하지 않는다
+- 실제 영상 쌍 (real_pairs=True일 때만, 기본은 꺼짐): 합성 표본 뒤에 train 촬영자끼리의 원본 쌍을 더한다.
+  조건(시범, 판정할 손, 겹치는 프레임)은 합성 표본과 같다. 같은 단어는 두 요소 모두 correct, 다른 단어는 태그가
+  확실히 다른 요소만 wrong이고 나머지 요소는 정답을 몰라 라벨 키가 없다 (학습할 때 손실에서 빠짐).
+  사용자 영상마다 요소별 correct와 wrong 수를 똑같이 맞춘다. 맞출 수 없는 영상은 실제 쌍을 만들지 않는다.
+  그래서 실제 쌍에서는 사용자 영상만 보고 정답을 맞힐 수 없다. 합성 표본은 켜든 끄든 같다
 
 같은 영상에서 나온 네 종류는 같은 시범과 짝짓는다. 시범이 종류마다 다르면 모델이 시범의 차이를
 오류로 외울 수 있기 때문이다. 난수는 표본마다 (시드, 단어, 촬영자, take, 반복, 종류)로 따로 만들어서
@@ -43,6 +48,7 @@ if __package__ in (None, ""):  # python ml/model_b/dataset.py 로 실행할 때
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from eval.split import SPLITS  # noqa: E402
+from judge import fit  # noqa: E402
 from judge.baseline_a import MIN_FRAMES, active_hands  # noqa: E402
 from judge.preprocess import FINGER_CHAINS, hand_visible, position_valid, resample_sequence  # noqa: E402
 from synthesis.generate import (HAND_NAMES, KINDS, MIN_RESAMPLED_POSITION, MIN_TIP_SHIFT, PALM_POINTS,  # noqa: E402
@@ -50,6 +56,7 @@ from synthesis.generate import (HAND_NAMES, KINDS, MIN_RESAMPLED_POSITION, MIN_T
 
 MAX_DRAWS = 20  # 수형·수위 오류가 시범과 비교해 드러날 때까지 뽑는 횟수 상한
 INDEX_COLUMNS = ("word_id", "signer_id", "take", "split")
+REAL_KINDS = ("real_same", "real_other")  # 합성하지 않은 쌍: 같은 단어, 다른 단어
 
 
 def load_index(data_dir):
@@ -184,12 +191,46 @@ def _synthesize(raw, original, ref, kind, rng):
     return None, None, None, max(failed, key=failed.get)
 
 
-def build_dataset(data_dir, seed=0, repeats=1, splits=SPLITS, *, include_raw=False):
+def real_labels(tags, user_word, ref_word):
+    """합성하지 않은 쌍의 요소별 정답. 정답을 모르는 요소(태그가 같거나 비어 있음)는 넣지 않는다."""
+    if user_word == ref_word:
+        return dict.fromkeys(fit.ELEMENTS, "correct")
+    if user_word not in tags or ref_word not in tags:
+        return {}
+    return {e: "wrong" for e in fit.ELEMENTS if fit.differs(tags, user_word, ref_word, e)}
+
+
+def _pick_real(word, same, others, tags, rng):
+    """사용자 영상 하나의 실제 쌍 시범 [(시범 키, 정답)]. 요소별 correct와 wrong 수가 같다. 맞출 수 없으면 빈 목록.
+
+    same, others: 조건에 맞는 같은 단어, 다른 단어 시범의 키.
+    """
+    groups = {("shape", "position"): [], ("shape",): [], ("position",): []}
+    for k in others:
+        wrong = tuple(real_labels(tags, word, k[0]))
+        if wrong:
+            groups[wrong].append(k)
+    both, shape, position = groups.values()
+    n = min(len(same), len(both) + len(shape), len(both) + len(position))
+    # 두 요소가 모두 다른 쌍을 n_both개 쓰면 한 요소만 다른 쌍은 요소마다 n - n_both개가 필요하다
+    n_both = int(rng.integers(max(0, n - len(shape), n - len(position)), min(n, len(both)) + 1))
+    picked = []
+    for keys, count in ((same, n), (both, n_both), (shape, n - n_both), (position, n - n_both)):
+        picked += [keys[i] for i in sorted(rng.choice(len(keys), count, replace=False))] if count else []
+    return [(k, real_labels(tags, word, k[0])) for k in picked]
+
+
+def build_dataset(data_dir, seed=0, repeats=1, splits=SPLITS, *, include_raw=False, real_pairs=False, tags=None,
+                  rows=None):
     """data_dir의 영상으로 표본을 만든다. 영상 하나당 최대 repeats × 4종류.
 
     splits: 표본을 만들 split. 나머지 split의 영상은 읽지 않는다 (시범으로 쓰는 train은 늘 읽음).
     무엇을 고르든 남은 split의 표본은 전부 만들었을 때와 같다.
     include_raw: True면 최종 채택된 합성 동작(user_raw)과 같은 시범(ref_raw)의 재표본화 전 특징도 반환한다.
+    real_pairs: True면 train 촬영자끼리의 원본 쌍을 합성 표본 뒤에 더한다 (splits에 train이 있을 때).
+      kind는 REAL_KINDS, word_id는 시범의 단어이고 user_word가 더 있다. 정답을 모르는 요소는 라벨 키가 없다.
+    tags: {단어: shape_group과 position_zone이 있는 dict}. real_pairs에 필요하다.
+    rows: load_index()와 같은 모양의 행 목록. 주면 index.csv 대신 이 행과 split만 쓴다 (교차검증용).
 
     반환: (samples, report)
     samples: 표본 dict 목록
@@ -205,20 +246,26 @@ def build_dataset(data_dir, seed=0, repeats=1, splits=SPLITS, *, include_raw=Fal
       no_ref: Counter {(word_id, split): 같은 단어를 한 다른 train 촬영자가 없어 빠진 사용자 영상 수}
       unfit_ref: Counter {(word_id, split): 다른 train 촬영자는 있지만 조건(쓸 수 있음, 판정할 손이 같음,
         겹치는 프레임이 충분함)에 맞는 시범이 없어 빠진 사용자 영상 수}
+      real_unbalanced: real_pairs일 때만. Counter {(word_id, split): correct와 wrong 수를 맞출 수 없어 실제 쌍을
+        만들지 않은 사용자 영상 수}
     """
     if repeats < 1:
         raise ValueError("repeats는 1 이상이어야 함")
     if not splits or not set(splits) <= set(SPLITS):
         raise ValueError(f"splits는 {', '.join(SPLITS)} 중에서 하나 이상이어야 함: {splits!r}")
-    rows = [r for r in load_index(data_dir) if r["split"] in splits or r["split"] == "train"]
+    if real_pairs and tags is None:
+        raise ValueError("실제 영상 쌍을 넣으려면 단어 태그가 필요함")
+    rows = [r for r in (load_index(data_dir) if rows is None else rows) if r["split"] in splits or r["split"] == "train"]
     raws = {_key(r): _load_raw(data_dir, r) for r in rows}
     hands = {k: active_hands(raw) for k, raw in raws.items()}
     train = [_key(r) for r in rows if r["split"] == "train"]
     refs = {k: _model_input(raws[k]) for k in train if _usable_ref(raws[k])}
 
-    samples = []
+    samples, real = [], []
     report = {name: Counter() for name in ("skipped", "shape_hidden", "shape_not_farther", "not_farther",
                                            "no_ref", "unfit_ref")}
+    if real_pairs:
+        report["real_unbalanced"] = Counter()
     for row in rows:
         if row["split"] not in splits:
             continue
@@ -260,7 +307,29 @@ def build_dataset(data_dir, seed=0, repeats=1, splits=SPLITS, *, include_raw=Fal
                     sample["user_raw"] = user_raw
                     sample["ref_raw"] = {k: v.copy() for k, v in raws[ref_key].items()}
                 samples.append(sample)
-    return samples, report
+        if not real_pairs or row["split"] != "train":
+            continue
+        others = [k for k in refs if k[0] != word and k[1] != signer and hands[k] == hands[key]
+                  and _enough_overlap(original, refs[k], hands[key])]
+        picked = _pick_real(word, choices, others, tags, _rng(seed, *key, "real"))
+        if not picked:
+            report["real_unbalanced"][word, row["split"]] += 1
+        for ref_key, labels in picked:
+            sample = {
+                "user": {k: v.copy() for k, v in original.items()},
+                "ref": {k: v.copy() for k, v in refs[ref_key].items()},
+                "hands": list(hands[key]),
+                **{f"{e}_label": label for e, label in labels.items()},
+                "split": row["split"], "word_id": ref_key[0], "user_word": word,
+                "kind": REAL_KINDS[ref_key[0] != word],
+                "user_signer": signer, "user_take": take,
+                "ref_signer": ref_key[1], "ref_take": ref_key[2],
+            }
+            if include_raw:
+                sample["user_raw"], sample["ref_raw"] = ({k: v.copy() for k, v in raws[i].items()}
+                                                         for i in (key, ref_key))
+            real.append(sample)
+    return samples + real, report
 
 
 def format_report(samples, report, splits=SPLITS):
@@ -269,6 +338,10 @@ def format_report(samples, report, splits=SPLITS):
     lines = [f"표본 {len(samples)}개"]
     for split in splits:
         lines.append(f"  {split}: " + ", ".join(f"{k} {made[split, k]}" for k in KINDS))
+    if "real_unbalanced" in report:
+        lines.append("실제 영상 쌍 (train): " + ", ".join(
+            f"{title} {sum(s['kind'] == kind for s in samples)}" for kind, title in zip(REAL_KINDS, ("같은 단어", "다른 단어"))))
+        lines.append(f"correct와 wrong 수를 맞출 수 없어 실제 쌍에서 빠진 영상 {sum(report['real_unbalanced'].values())}개")
     for name, title in (("skipped", "합성하지 못해 빠진 표본"),
                         ("shape_hidden", "수형 오류가 시범과 함께 보이는 구간에 드러나지 않아 빠진 표본"),
                         ("shape_not_farther", "수형 오류가 시범에서 멀어지지 않아 빠진 표본"),

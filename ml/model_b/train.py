@@ -14,6 +14,7 @@
     python ml/model_b/train.py --data data/processed --seed 0
     python ml/model_b/train.py --inputs diff --by-word
     python ml/model_b/train.py --final --save model_b.pt
+    python ml/model_b/train.py --real-pairs    # 학습에 실제 영상 쌍 추가 (val은 합성 그대로)
 모델 파일(.pt)은 저장소에 올리지 않는다 (.gitignore로 막혀 있음).
 """
 import argparse
@@ -30,6 +31,7 @@ if __package__ in (None, ""):  # python ml/model_b/train.py 로 실행할 때
 
 from eval.metrics import compute_metrics, grouped_metrics  # noqa: E402
 from eval.split import SPLITS  # noqa: E402
+from judge.fit import load_tags  # noqa: E402
 from model_b.dataset import build_dataset, format_report  # noqa: E402
 from model_b.inputs import COMPARE_INPUTS, INPUTS, make_input  # noqa: E402
 from model_b.model import ModelB  # noqa: E402
@@ -55,13 +57,30 @@ def _inputs(samples, mode):
 
 
 def _targets(samples):
-    """(표본, 2): 열은 ELEMENTS 순서, 틀림이 1."""
-    return torch.tensor([[float(s[f"{e}_label"] == "wrong") for e in ELEMENTS] for s in samples])
+    """(표본, 2): 열은 ELEMENTS 순서, 틀림이 1. 정답을 모르는 요소(라벨 키 없음)는 NaN."""
+    return torch.tensor([[float(s[f"{e}_label"] == "wrong") if f"{e}_label" in s else float("nan")
+                          for e in ELEMENTS] for s in samples])
+
+
+def _make_loss(y):
+    """학습 정답 y로 pos_weight를 정한 손실 함수. 정답을 모르는(NaN) 요소는 pos_weight와 손실에서 뺀다."""
+    wrong = (y == 1).sum(dim=0)
+    pos_weight = (y == 0).sum(dim=0) / wrong  # 라벨 수가 달라도 한쪽으로 쏠리지 않게
+    mean_loss = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
+    each_loss = nn.BCEWithLogitsLoss(pos_weight=pos_weight, reduction="none")
+
+    def loss(logits, target):
+        known = ~target.isnan()
+        if known.all():
+            return mean_loss(logits, target)
+        return (each_loss(logits, target.nan_to_num()) * known).sum() / known.sum().clamp(min=1)
+
+    return loss
 
 
 def _check_labels(samples, name):
     for e in ELEMENTS:
-        if set(_labels(samples, e)) != {"correct", "wrong"}:
+        if {s[f"{e}_label"] for s in samples if f"{e}_label" in s} != {"correct", "wrong"}:
             raise ValueError(f"{name} 표본에 {ELEMENT_NAMES[e]}의 correct와 wrong이 모두 있어야 함")
 
 
@@ -77,8 +96,7 @@ def fit(train, val, mode, seed=0, max_epochs=None, patience=PATIENCE):
     torch.manual_seed(seed)
     x, y = _inputs(train, mode), _targets(train)
     vx, vy = _inputs(val, mode), _targets(val)
-    wrong = y.sum(dim=0)
-    loss_fn = nn.BCEWithLogitsLoss(pos_weight=(len(y) - wrong) / wrong)  # 라벨 수가 달라도 한쪽으로 쏠리지 않게
+    loss_fn = _make_loss(y)
     model = ModelB(x.shape[1])
     opt = torch.optim.AdamW(model.parameters(), lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY)
     best = {"epoch": 0, "val_loss": float("inf")}
@@ -106,9 +124,14 @@ def fit(train, val, mode, seed=0, max_epochs=None, patience=PATIENCE):
 
 def predict(model, samples, mode):
     """표본마다 요소별 판정 {"shape": ["correct"/"wrong", ...], "position": [...]}. 정답 라벨은 읽지 않는다."""
+    return predict_inputs(model, _inputs(samples, mode))
+
+
+def predict_inputs(model, x):
+    """이미 만든 입력 텐서로 predict()와 같은 판정. 같은 표본을 여러 모델로 판정할 때 입력을 한 번만 만든다."""
     model.eval()
     with torch.no_grad():
-        wrong = (model(_inputs(samples, mode)) > 0).numpy()
+        wrong = (model(x) > 0).numpy()
     return {e: ["wrong" if w else "correct" for w in wrong[:, i]] for i, e in enumerate(ELEMENTS)}
 
 
@@ -204,6 +227,8 @@ def main(argv=None):
     ap.add_argument("--inputs", nargs="+", choices=INPUTS, default=list(INPUTS), help="학습할 입력 방식 (기본: 모두)")
     ap.add_argument("--seed", type=int, default=0, help="표본 합성과 학습에 같이 쓰는 시드")
     ap.add_argument("--repeats", type=int, default=1, help="영상·종류마다 만들 표본 수")
+    ap.add_argument("--real-pairs", action="store_true", help="train 촬영자끼리의 원본 쌍을 학습에 추가")
+    ap.add_argument("--words", default="server/app/words.json", help="--real-pairs에 쓸 단어 태그")
     ap.add_argument("--by-word", action="store_true", help="단어별 지표도 출력")
     ap.add_argument("--final", action="store_true", help="val로 고른 방식을 test로 평가 (마지막에 한 번만)")
     ap.add_argument("--save", type=Path, help="고른 모델을 저장할 .pt 파일 (저장소에 올리지 않음)")
@@ -214,7 +239,8 @@ def main(argv=None):
         ap.error("--save와 --final에는 --inputs에 pair나 diff가 있어야 함")
 
     splits = SPLITS if a.final else ("train", "val")
-    samples, report = build_dataset(a.data, a.seed, a.repeats, splits)
+    samples, report = build_dataset(a.data, a.seed, a.repeats, splits, real_pairs=a.real_pairs,
+                                    tags=load_tags(a.words) if a.real_pairs else None)
     print(format_report(samples, report, splits))
     out = run(samples, a.inputs, a.seed, a.final)
     for mode, r in out["results"].items():

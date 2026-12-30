@@ -264,3 +264,64 @@ def test_cli(data_dir, tmp_path, capsys, monkeypatch):
         with pytest.raises(SystemExit):
             main(["--data", str(data_dir), *bad])
     assert np.isfinite(saved["state_dict"]["head.1.weight"].numpy()).all()
+
+
+def hide_labels(samples):
+    """정답을 모르는 요소가 섞이게 표본마다 돌아가며 라벨 키를 뺀다 (모두 앎 / 수형 모름 / 수위 모름)."""
+    drop = (None, "shape_label", "position_label")
+    return [{k: v for k, v in s.items() if k != drop[i % 3]} for i, s in enumerate(samples)]
+
+
+def test_unknown_labels_do_not_change_loss_or_pos_weight():
+    nan = float("nan")
+    y = torch.tensor([[1, 0], [0, nan], [0, 1], [0, 1], [nan, 1], [nan, 0]])
+    logits = torch.tensor([[0.3, -1.2], [0.7, 2.0], [-0.4, 0.1], [1.5, -0.6], [3.0, 0.9], [-2.0, 0.2]], requires_grad=True)
+    loss = train_module._make_loss(y)(logits, y)
+    # 아는 정답만 손으로 더한 값. pos_weight는 수형 3/1, 수위 2/3
+    p, total = torch.sigmoid(logits.detach()), 0.0
+    for i, j in ((i, j) for i in range(6) for j in range(2) if not y[i, j].isnan()):
+        total -= float([3, 2 / 3][j] * torch.log(p[i, j]) if y[i, j] == 1 else torch.log(1 - p[i, j]))
+    assert loss.item() == pytest.approx(total / 9)
+    loss.backward()
+    assert torch.equal(logits.grad == 0, y.isnan())  # 모르는 요소로는 가중치가 움직이지 않는다
+    with torch.no_grad():
+        moved = torch.where(y.isnan(), logits + 5, logits)
+        assert train_module._make_loss(y)(moved, y) == loss
+        only_unknown = torch.full((2, 2), nan)
+        assert train_module._make_loss(y)(logits[:2], only_unknown) == 0
+
+
+def test_fit_with_unknown_labels(samples):
+    small = of(samples, "train")
+    partial = hide_labels(small)
+    y = train_module._targets(partial)
+    assert y.isnan().sum(dim=0).tolist() == [sum("shape_label" not in s for s in partial),
+                                             sum("position_label" not in s for s in partial)]
+    model, info = fit(partial, of(samples, "val"), "diff", max_epochs=5)
+    assert np.isfinite(info["val_loss"]) and all(v.isfinite().all() for v in model.state_dict().values())
+
+
+def test_known_labels_train_exactly_as_before(samples, monkeypatch):
+    def before(y):  # 정답을 모르는 요소가 없던 때의 손실
+        wrong = y.sum(dim=0)
+        return torch.nn.BCEWithLogitsLoss(pos_weight=(len(y) - wrong) / wrong)
+
+    small = of(samples, "train")[:-3]  # 라벨 수가 한쪽으로 치우치게
+    new, new_info = fit(small, of(samples, "val"), "diff", max_epochs=20)
+    monkeypatch.setattr(train_module, "_make_loss", before)
+    old, old_info = fit(small, of(samples, "val"), "diff", max_epochs=20)
+    assert new_info == old_info
+    assert_same_models({"m": new.state_dict()}, {"m": old.state_dict()})
+
+
+def test_cli_real_pairs_only_change_training(data_dir, monkeypatch, tmp_path):
+    seen = []
+    words = tmp_path / "words.json"
+    words.write_text('[{"id": "w01", "shape_group": "a", "position_zone": "a"},'
+                     ' {"id": "w02", "shape_group": "b", "position_zone": "b"}]', encoding="utf-8")
+    monkeypatch.setattr(train_module, "fit", lambda train, val, mode, seed: seen.append((train, val)) or fit(
+        train, val, mode, seed, max_epochs=1))
+    for extra in ([], ["--real-pairs", "--words", str(words)]):
+        main(["--data", str(data_dir), "--inputs", "diff", *extra])
+    (off, off_val), (on, on_val) = ([[s["kind"] for s in part] for part in pair] for pair in seen)
+    assert on[:len(off)] == off and set(on[len(off):]) == {"real_same", "real_other"} and on_val == off_val

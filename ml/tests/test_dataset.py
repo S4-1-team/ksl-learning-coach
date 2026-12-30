@@ -486,3 +486,110 @@ def test_cli_prints_counts_only(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "표본 16개" in out and "val: normal 1, shape 1, position 1, both 1" in out
     assert "[" not in out
+
+
+REAL_TAGS = {"w01": {"shape_group": "open", "position_zone": "face"},
+             "w02": {"shape_group": "bent", "position_zone": "face"},
+             "w03": {"shape_group": "bent", "position_zone": "chest"},
+             "w04": {"shape_group": "open", "position_zone": ""},
+             "w05": {"shape_group": "", "position_zone": ""}}
+REAL_SIGNERS = {"s01": "train", "s02": "train", "s03": "train", "s04": "val", "s05": "test"}
+
+
+def real_of(samples):
+    return [s for s in samples if s["kind"] in dataset_module.REAL_KINDS]
+
+
+def test_real_pairs_are_off_by_default_and_keep_synthetic_samples(tmp_path):
+    root = write_data(tmp_path, words=REAL_TAGS, signers=REAL_SIGNERS)
+    off, off_report = build_dataset(root, seed=2)
+    on, on_report = build_dataset(root, seed=2, real_pairs=True, tags=REAL_TAGS)
+    assert not real_of(off) and "real_unbalanced" not in off_report and "실제 영상" not in format_report(off, off_report)
+    assert real_of(on) == on[len(off):] and len(on) > len(off)
+    assert_same(off, on[:len(off)])
+    assert {k: v for k, v in on_report.items() if k != "real_unbalanced"} == off_report
+    assert "실제 영상 쌍 (train): 같은 단어" in format_report(on, on_report)
+    with pytest.raises(ValueError, match="태그"):
+        build_dataset(root, real_pairs=True)
+    assert not real_of(build_dataset(root, splits=("val",), real_pairs=True, tags=REAL_TAGS)[0])
+
+
+def test_real_pairs_are_original_train_videos_with_known_labels_only(tmp_path):
+    root = write_data(tmp_path, words=REAL_TAGS, signers=REAL_SIGNERS)
+    raws = {(r["word_id"], r["signer_id"]): dataset_module._load_raw(root, r) for r in load_index(root)}
+    real = real_of(build_dataset(root, seed=0, real_pairs=True, tags=REAL_TAGS)[0])
+    partial = 0
+    for s in real:
+        a, b = s["user_word"], s["word_id"]
+        assert s["split"] == "train" and s["user_signer"] != s["ref_signer"]
+        assert REAL_SIGNERS[s["user_signer"]] == REAL_SIGNERS[s["ref_signer"]] == "train"
+        for side, word, signer in (("user", a, s["user_signer"]), ("ref", b, s["ref_signer"])):
+            for name, v in dataset_module._model_input(raws[word, signer]).items():
+                np.testing.assert_array_equal(s[side][name], v)
+        got = {e: s[f"{e}_label"] for e in ("shape", "position") if f"{e}_label" in s}
+        if a == b:
+            want = {"shape": "correct", "position": "correct"}
+        else:
+            want = {e: "wrong" for e, tag in (("shape", "shape_group"), ("position", "position_zone"))
+                    if REAL_TAGS[a][tag] and REAL_TAGS[b][tag] and REAL_TAGS[a][tag] != REAL_TAGS[b][tag]}
+            partial += len(want) == 1
+        assert got == want and got
+        assert s["kind"] == ("real_same" if a == b else "real_other")
+    assert partial
+
+
+def test_real_pairs_balance_each_user_video(tmp_path):
+    root = write_data(tmp_path, words=REAL_TAGS, signers=REAL_SIGNERS)
+    samples, report = build_dataset(root, seed=0, real_pairs=True, tags=REAL_TAGS)
+    counts = {}
+    for s in real_of(samples):
+        c = counts.setdefault((s["user_word"], s["user_signer"]), Counter())
+        for e in ("shape", "position"):
+            c[e, s.get(f"{e}_label")] += 1
+    assert set(counts) == {(w, s) for w in ("w01", "w02", "w03") for s in ("s01", "s02", "s03")}
+    for c in counts.values():
+        assert c["shape", "correct"] == c["shape", "wrong"] == c["position", "correct"] == c["position", "wrong"] == 2
+    # 수위(w04)나 두 요소(w05)의 정답을 알 수 없는 단어는 맞출 수 없어 뺀다
+    assert report["real_unbalanced"] == {("w04", "train"): 3, ("w05", "train"): 3}
+    keys = [(s["user_word"], s["user_signer"], s["word_id"], s["ref_signer"]) for s in real_of(samples)]
+    assert len(keys) == len(set(keys))
+
+
+def test_real_pairs_follow_seed(tmp_path):
+    a = write_data(tmp_path / "a", words=REAL_TAGS, signers=REAL_SIGNERS)
+    b = write_data(tmp_path / "b", words=REAL_TAGS, signers=REAL_SIGNERS, reverse=True)
+    first, again, other = (real_of(build_dataset(root, seed=seed, real_pairs=True, tags=REAL_TAGS)[0])
+                           for root, seed in ((a, 1), (b, 1), (a, 2)))
+    assert_same(first, again)
+    assert [(s["word_id"], s["ref_signer"]) for s in first] != [(s["word_id"], s["ref_signer"]) for s in other]
+
+
+def test_real_pairs_need_same_hands_and_overlap(tmp_path):
+    root = write_data(tmp_path, words=("w01", "w02", "w03"), signers=REAL_SIGNERS)
+    # w03은 양손 단어. 오른손은 w01, w02와 충분히 겹치므로 판정할 손이 같은지 봐야만 걸러진다
+    left = make_sign(hand="l", path=lambda t: (0.55 + 0.05 * t, 0.45 - 0.1 * t))
+    both = [{"body": {**r["body"], "l_wrist": l["body"]["l_wrist"]}, "hands": r["hands"] + l["hands"]}
+            for r, l in zip(make_sign(), left)]
+    for signer in REAL_SIGNERS:
+        save_npz(root / "w03" / f"{signer}_1.npz", preprocess_sequence(both, W, H))
+    # 손이 뒤쪽 60%에서만 / 앞쪽 60%에서만 보이면 판정할 손은 같아도 겹치는 구간이 모자란다
+    halves = {("w01", "s02"): dict(until=12), ("w02", "s01"): dict(keep=18)}
+    for (word, signer), part in halves.items():
+        save_npz(root / word / f"{signer}_1.npz", preprocess_sequence(hide(make_sign(n=30), "hand", **part), W, H))
+    tags = {w: {"shape_group": w, "position_zone": w} for w in ("w01", "w02", "w03")}
+    pairs = {((s["user_word"], s["user_signer"]), (s["word_id"], s["ref_signer"]))
+             for seed in range(5) for s in real_of(build_dataset(root, seed=seed, splits=("train",), real_pairs=True, tags=tags)[0])}
+    assert pairs and not any("w03" in (user[0], ref[0]) and user[0] != ref[0] for user, ref in pairs)
+    assert not any({user, ref} == set(halves) for user, ref in pairs)
+    for key in halves:  # 다른 상대와는 짝이 된다
+        assert any(key in pair and pair[0][0] != pair[1][0] for pair in pairs)
+
+
+def test_given_rows_replace_index(tmp_path):
+    root = write_data(tmp_path, signers=REAL_SIGNERS)
+    split = {"s02": "train", "s03": "train", "s04": "test"}
+    rows = [{**r, "split": split[r["signer_id"]]} for r in load_index(root) if r["signer_id"] in split]
+    without_files(root, "s01", "s05")
+    samples, _ = build_dataset(root, rows=rows)
+    assert {(s["user_signer"], s["split"]) for s in samples} == set(split.items())
+    assert {s["ref_signer"] for s in samples} == {"s02", "s03"}

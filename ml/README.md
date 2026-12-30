@@ -42,6 +42,15 @@ pip install -r ml/requirements-train.txt
 python ml/model_b/train.py --data data/processed --seed 0
 ```
 
+`--real-pairs`를 붙이면 train 촬영자끼리의 합성하지 않은 원본 쌍을 학습에 더합니다. 기본은 꺼짐이고, 끄면 이전과 결과가 같습니다. val과 멈출 시점은 켜도 합성 표본 그대로입니다.
+
+```bash
+python ml/model_b/train.py --data data/processed --seed 0 --real-pairs --words server/app/words.json
+```
+
+- 같은 단어 쌍은 두 요소 모두 correct, 다른 단어 쌍은 `shape_group`이나 `position_zone`이 확실히 다른 요소만 wrong입니다. 태그가 같거나 비어 있는 요소는 정답을 모르므로 손실과 `pos_weight`에서 뺍니다.
+- 사용자 영상마다 요소별 correct와 wrong 수를 똑같이 맞춥니다. 맞출 수 없는 영상은 실제 쌍을 만들지 않고 개수만 출력합니다.
+
 ## A와 B 비교
 
 촬영자별 split을 채운 뒤 프로젝트 루트에서 실행합니다. PyTorch가 필요합니다.
@@ -56,6 +65,19 @@ python ml/eval/compare.py --data data/processed --words server/app/words.json --
 - A가 거리를 못 잰 쌍은 공통 제외합니다. `A`는 임계값을 초과해야 오류이고, `A_service`는 애매한 쌍을 보류하며 판정한 쌍으로 검출률과 오경보율을 계산합니다. 한 종류에 정답이 한쪽만 있으면 균형 정확도는 `-`입니다. 평균은 지표가 정의된 시드들의 산술평균입니다.
 - B가 멈출 시점을 고를 때 쓰는 합성 val에는 A가 거리를 못 재서 공통 평가에서 빠진 표본도 들어갑니다. 이 표본 수는 시드마다 출력합니다.
 - 기본 시드는 0, 1, 2입니다. 설정 확정 후에만 `--final`을 사용하세요. 모든 시드의 학습과 val 평가가 끝난 후 같은 가중치와 임계값으로 test 결과를 추가합니다.
+
+### 촬영자 교차검증
+
+A, 기존 B(`diff`), 실제 영상 쌍을 더한 B(`diff+real`)와 그 대조군(`user_only+real`)을 비교합니다. split이 test인 촬영자는 파일도 읽지 않고, 남은 촬영자가 정확히 5명이어야 합니다. `index.csv`는 고치지 않습니다. `--final`과 함께 쓸 수 없습니다.
+
+```bash
+python ml/eval/compare.py --cv --data data/processed --words server/app/words.json --seeds 0 1 2
+```
+
+- 촬영자를 이름순으로 놓고 한 명씩 평가용으로 뺍니다. 그다음 사람(마지막이면 첫 사람)의 합성 표본으로 멈출 시점을 정하고, 나머지 3명으로 학습합니다. A 임계값은 평가용을 뺀 4명의 같은 단어 쌍으로 정합니다.
+- 단어는 `shape_group`과 `position_zone`이 고르게 고정 시드로 5묶음(50개면 10개씩)으로 나눕니다. fold마다 한 묶음을 학습, 합성, 멈출 시점, A 임계값에서 모두 뺍니다.
+- 평가 시범은 학습 촬영자 3명의 영상만 쓰고, 네 모델 모두 같은 쌍으로 평가합니다. 학습한 단어끼리의 쌍과 안 쓴 단어끼리의 쌍을 따로 출력하고 섞인 쌍은 뺍니다.
+- 표의 촬영자별 값은 시드 평균이고 `mean`, `min`, `max`는 촬영자 5명 기준입니다. fold마다 평가 촬영자와 안 쓴 단어 묶음이 함께 바뀌므로, 안 쓴 단어에서 촬영자끼리의 차이에는 단어 차이도 섞여 있습니다.
 
 ## 정책 시뮬레이터
 
