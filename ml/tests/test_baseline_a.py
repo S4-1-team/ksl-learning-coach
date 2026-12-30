@@ -67,6 +67,40 @@ def test_hold_hand_not_visible(ref):
     assert judge(raw(frames), ref)["hold_reason"] == "HAND_NOT_VISIBLE"
 
 
+def with_idle(frames, before, after, **body):
+    """동작 앞뒤에 손을 내리고 있는 시간을 붙인다 (손은 안 잡히고 몸은 보인다)."""
+    rest = dict(frames[0], hands=[], body={**frames[0]["body"], **body})
+    return [rest] * before + frames + [rest] * after
+
+
+@pytest.mark.parametrize("before,after", [(85, 0), (0, 85), (40, 45)])
+def test_rest_before_and_after_the_sign_is_not_a_hold(ref, before, after):
+    # 5초(115프레임) 촬영에서 동작은 30프레임. 쉬는 시간은 판정에 영향을 주지 않아야 한다
+    frames = make_sign(n=30, path=REF_PATH)
+    r = judge(raw(with_idle(frames, before, after)), ref)
+    assert r["hold_reason"] is None and r["distance"] == judge(raw(frames), ref)["distance"]
+
+
+def test_shoulders_are_checked_only_during_the_sign(ref):
+    frames = with_idle(make_sign(n=30, path=REF_PATH), 40, 45, l_shoulder=None)
+    assert judge(raw(frames), ref)["hold_reason"] is None
+
+
+def test_hand_lost_in_the_middle_is_still_a_hold(ref):
+    frames = make_sign(n=40, path=REF_PATH)
+    for f in frames[8:32]:
+        f["hands"] = []
+    assert judge(raw(with_idle(frames, 30, 30)), ref)["hold_reason"] == "HAND_NOT_VISIBLE"
+
+
+def test_short_glimpse_of_the_hand_is_a_hold(ref):
+    # 시범은 30프레임인데 손은 11프레임만 보였다. 동작을 거의 놓친 것이라 틀렸다고 하지 않는다
+    frames = make_sign(n=30, path=REF_PATH)
+    for f in frames[11:]:
+        f["hands"] = []
+    assert judge(raw(frames), ref)["hold_reason"] == "HAND_NOT_VISIBLE"
+
+
 def test_hold_too_few_frames(ref):
     assert judge(raw(make_sign(n=6, path=REF_PATH)), ref)["hold_reason"] == "TOO_FEW_FRAMES"
 
