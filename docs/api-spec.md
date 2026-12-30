@@ -100,7 +100,7 @@ MediaPipe가 뽑은 좌표를 **가공하지 않은 원본 그대로** 보낸다
 
 ### 5.2 `GET /api/v1/words`
 
-학습 가능한 단어 목록.
+학습 가능한 단어 목록. 시범 파일(`server/app/references/<단어 ID>.json`)이 있는 단어만 보낸다.
 
 ```json
 {
@@ -278,4 +278,4 @@ MVP 단어 수는 **50개로 확정**했다. (2026-12-27) 단어는 AI Hub에 �
 | 2026-12-29 | 수위가 틀려도 방향이 뚜렷하지 않으면 `direction`이 `null`일 수 있음을 추가 (기준선 A 수정) |
 | 2026-12-29 | v0.3: 서버 코드에 맞춰 오류 코드(`INVALID_REQUEST`, `NOT_FOUND`, `METHOD_NOT_ALLOWED`)와 값 제한(프레임 최대 300개, 좌표 -10~10, 손 `score` 0~1) 추가 |
 | 2026-12-30 | 처음 확인할 10개 단어에서 w07(걷다)을 w20(회사)으로 바꿈. 형식은 그대로 |
-| 2026-12-30 | 판정은 단어별 시범(`server/app/references/<단어 ID>.json`)과 비교. 시범이 없는 단어는 404 `REFERENCE_NOT_FOUND` |
+| 2026-12-30 | 판정은 단어별 시범(`server/app/references/<단어 ID>.json`)과 비교. 시범이 없는 단어는 단어 목록에서 빠지고, 판정을 요청하면 404 `REFERENCE_NOT_FOUND` |
