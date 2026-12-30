@@ -11,14 +11,25 @@ from ml.judge.preprocess import preprocess_sequence
 
 from .schemas import Capture
 
-# 임시 시범 동작 (가짜 좌표). 단어별 시범이 생기기 전까지 모든 단어가 이것을 같이 쓴다
-REFERENCE_FILE = Path(__file__).parent / "sample_reference.json"
+# 단어별 시범 동작: references/<단어 ID>.json (ml/judge/reference.py로 만든다)
+REFERENCE_DIR = Path(__file__).parent / "references"
 
 
-@lru_cache
-def load_reference() -> dict:
-    """시범 동작을 읽어 전처리한다. lru_cache 덕분에 처음 한 번만 계산하고 결과를 다시 쓴다."""
-    reference = json.loads(REFERENCE_FILE.read_text(encoding="utf-8"))
+class ReferenceNotFound(Exception):
+    """단어는 있지만 시범 파일이 아직 없다."""
+
+
+@lru_cache(maxsize=None)
+def load_reference(word_id: str) -> dict:
+    """단어의 시범을 읽어 전처리한다. lru_cache 덕분에 단어마다 처음 한 번만 계산한다.
+
+    word_id가 파일 이름이 되므로 단어 목록에 있는 ID만 넘긴다. (main.py가 먼저 확인한다)
+    """
+    try:
+        text = (REFERENCE_DIR / f"{word_id}.json").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise ReferenceNotFound(word_id) from None
+    reference = json.loads(text)
     return preprocess_sequence(reference["frames"], reference["width"], reference["height"])
 
 
@@ -32,12 +43,13 @@ def overall_verdict(shape: str, position: str) -> str:
     return "hold"
 
 
-def judge_capture(capture: Capture) -> dict:
-    """촬영 좌표를 시범과 비교한 결과. word_id와 latency_ms는 main.py가 채운다."""
+def judge_capture(word_id: str, capture: Capture) -> dict:
+    """촬영 좌표를 그 단어의 시범과 비교한 결과. word_id와 latency_ms는 main.py가 채운다."""
+    reference = load_reference(word_id)
     # ml 코드는 일반 dict를 받으므로 model_dump()로 바꿔서 넘긴다
     frames = [frame.model_dump() for frame in capture.frames]
     user = preprocess_sequence(frames, capture.width, capture.height)
-    result = judge(user, load_reference())
+    result = judge(user, reference)
 
     shape, position = result["shape"], result["position"]
     # 필요한 값만 골라 담는다. 내부 값인 distance는 여기서 빠진다
