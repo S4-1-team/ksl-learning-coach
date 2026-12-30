@@ -12,6 +12,7 @@ FastAPI 판정·기록 서버입니다.
 | --- | --- |
 | `app/main.py` | 서버 시작점, `GET /health`, `GET /api/v1/words` |
 | `app/words.json` | 단어 목록 (50개) |
+| `app/references/` | 단어별 시범 파일. 만드는 방법은 `ml/judge/reference.py` 맨 위 |
 | `tests/` | 테스트 |
 | `requirements.txt` | 라이브러리 목록 |
 
