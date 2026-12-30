@@ -2,7 +2,8 @@
 
 형식: docs/data-format.md
 - 키포인트는 이름 키, 좌우(l_/r_)는 사용자 기준
-- 손의 좌우는 손 모델 라벨이 아니라 손목이 몸의 l_wrist·r_wrist 중 어디에 가까운지로 정함
+- 손의 좌우는 손 모델 라벨이 아니라 손목이 몸의 l_wrist·r_wrist 중 어디에 가까운지로 정함.
+  몸 손목이 안 보이는 프레임은 앞뒤로 이어지는 같은 손의 좌우를 따름
 - 0~1 비율 좌표를 픽셀로 바꾼 뒤 계산
 - 수형: 손목(0번) 원점, 손 크기(손바닥 길이 5개 중 가장 긴 것)로 나눈 손 좌표 21점 + 관절 각도 15개
 - 수위: 양어깨 중점 원점, 어깨 너비로 나눈 손목 위치
@@ -25,6 +26,9 @@ N_POINTS = 2 * N_HAND + len(BODY_KEYS)  # 49: l_hand 0~20, r_hand 21~41, 몸 42~
 # 잠정값 (상수 하나로 두고 문서에 "잠정"으로 적는다)
 BODY_VIS_MIN = 0.5  # 이보다 낮은 몸 점은 안 보이는 것으로 봄
 HAND_MATCH_MAX = 1.0  # 몸 손목이 한쪽만 보일 때, 손목에서 이 거리(어깨 너비 배수) 안의 손만 그쪽으로 배정
+TRACK_STEP_MAX = 2.0  # 한 프레임에 이 거리(손 크기 배수)보다 멀리 가면 다른 손으로 봄
+TRACK_GAP_MAX = 5  # 손을 놓친 프레임이 이보다 길면 이어지는 손으로 보지 않음
+SIDE_VOTES = 9  # 좌우를 모르는 프레임은 같은 손의 가까운 프레임 이만큼의 다수결로 정함
 RESAMPLE_T = 32  # 모델 B 입력 길이
 
 # 손가락 사슬: 손목 → 관절 → 끝. 각 사슬의 가운데 3관절에서 각도를 잰다 (5손가락 × 3 = 15)
@@ -63,6 +67,12 @@ def body_point(body, key, width, height):
     return to_pixels(v, width, height)
 
 
+def _hands_px(hands, width, height):
+    """판정에 쓸 수 있는 손만 (픽셀 좌표, score)로. 최대 2개."""
+    px = [(to_pixels(h["points"], width, height), h.get("score")) for h in (hands or [])[:2]]
+    return [h for h in px if usable_hand(h[0])]
+
+
 def assign_hands(body, hands, width, height):
     """라벨 없는 손들을 사용자 기준 l_hand / r_hand로 배정.
 
@@ -72,43 +82,113 @@ def assign_hands(body, hands, width, height):
       남은 손은 반대쪽으로. 단, 가장 가까운 손도 HAND_MATCH_MAX(어깨 너비 배수)보다 멀면 반대쪽으로 본다
     - 둘 다 안 보이면 배정하지 않는다
     """
+    px = _hands_px(hands, width, height)
+    sides, _ = _sides(body, px, width, height)
     out = {"l_hand": None, "r_hand": None}
+    for hand, side in zip(px, sides):
+        if side is not None:
+            out[HAND_SIDES[side]] = hand
+    return out
+
+
+def _sides(body, px, width, height):
+    """한 프레임만 보고 정한 손별 좌우 (0 = 왼손, 1 = 오른손, None = 모름)와 근거.
+
+    근거: 2 = 몸 손목이 둘 다 보임, 1 = 한쪽만 보이고 그 가까이에 손이 있음, 0 = 믿기 어려움
+    """
     lw = body_point(body, "l_wrist", width, height)
     rw = body_point(body, "r_wrist", width, height)
-    if not hands or (lw is None and rw is None):
-        return out
-    px = [(to_pixels(h["points"], width, height), h.get("score")) for h in hands[:2]]
-    px = [h for h in px if usable_hand(h[0])]
-    if not px:
-        return out
+    if not px or (lw is None and rw is None):
+        return [None] * len(px), 0
 
     def d(hand, wrist):
         return float(np.linalg.norm(hand[0][0] - wrist))
 
     if lw is not None and rw is not None:
         if len(px) == 1:
-            side = "l_hand" if d(px[0], lw) <= d(px[0], rw) else "r_hand"
-            out[side] = px[0]
-        else:
-            a, b = px
-            if d(a, lw) + d(b, rw) <= d(a, rw) + d(b, lw):
-                out["l_hand"], out["r_hand"] = a, b
-            else:
-                out["l_hand"], out["r_hand"] = b, a
-        return out
+            return [0 if d(px[0], lw) <= d(px[0], rw) else 1], 2
+        a, b = px
+        return ([0, 1] if d(a, lw) + d(b, rw) <= d(a, rw) + d(b, lw) else [1, 0]), 2
 
-    seen, other = ("l_hand", "r_hand") if lw is not None else ("r_hand", "l_hand")
+    seen = 0 if lw is not None else 1
     wrist = lw if lw is not None else rw
     order = sorted(range(len(px)), key=lambda i: d(px[i], wrist))
-    near = px[order[0]]
     sf = shoulder_frame(body, width, height)
     limit = HAND_MATCH_MAX * sf[1] if sf is not None else np.inf
-    if d(near, wrist) <= limit:
-        out[seen] = near
+    sides = [None] * len(px)
+    if d(px[order[0]], wrist) <= limit:
+        sides[order[0]] = seen
         if len(px) == 2:
-            out[other] = px[order[1]]
-    else:
-        out[other] = near
+            sides[order[1]] = 1 - seen
+        return sides, 1
+    sides[order[0]] = 1 - seen
+    return sides, 0
+
+
+def _tracks(hands):
+    """프레임 사이에서 같은 손끼리 잇는다. hands: 프레임별 손 목록 → 프레임별 손 번호 목록."""
+    ids, last, n = [], {}, 0  # last: 손 번호 → (마지막 프레임, 손목, 손 크기)
+    for i, px in enumerate(hands):
+        pairs = []
+        for j, (pts, _) in enumerate(px):
+            for t, (seen, wrist, size) in last.items():
+                gap = i - seen
+                dist = float(np.linalg.norm(pts[0] - wrist))
+                if gap <= TRACK_GAP_MAX + 1 and dist <= TRACK_STEP_MAX * max(size, hand_size(pts)) * min(gap, 2):
+                    pairs.append((dist, j, t))
+        row = [None] * len(px)
+        for _, j, t in sorted(pairs):
+            if row[j] is None and t not in row:
+                row[j] = t
+        for j, (pts, _) in enumerate(px):
+            if row[j] is None:
+                row[j], n = n, n + 1
+            last[row[j]] = (i, pts[0], hand_size(pts))
+        ids.append(row)
+    return ids
+
+
+def assign_sequence(frames, width, height):
+    """프레임 목록 → 프레임별 {"l_hand", "r_hand"}.
+
+    몸 손목이 둘 다 보이는 프레임은 assign_hands와 같다. 손을 얼굴 앞에 올리면 몸 인식이 손목을 놓치는 일이 많은데,
+    그때 손을 버리면 얼굴에서 하는 단어를 판정할 수 없다. 그래서 나머지 프레임은 앞뒤로 이어지는 같은 손의
+    가까운 프레임 SIDE_VOTES개에서 많이 나온 쪽을 따른다. 근거가 하나도 없는 손은 어깨 중점의 어느 쪽에
+    더 오래 있었는지로 정한다.
+    """
+    hands = [_hands_px(f.get("hands"), width, height) for f in frames]
+    first = [_sides(f.get("body"), px, width, height) for f, px in zip(frames, hands)]
+    ids = _tracks(hands)
+
+    votes, offsets = {}, {}  # 손 번호 → 근거가 있는 (프레임, 좌우), 어깨 중점에서 벗어난 x
+    for i, (px, (sides, basis)) in enumerate(zip(hands, first)):
+        sf = shoulder_frame(frames[i].get("body"), width, height)
+        for (pts, _), side, t in zip(px, sides, ids[i]):
+            if basis:
+                votes.setdefault(t, []).append((i, side))
+            if sf is not None:
+                offsets.setdefault(t, []).append(pts[0][0] - sf[0][0])
+
+    out = []
+    for i, (px, (sides, basis)) in enumerate(zip(hands, first)):
+        picks = []  # (근거까지의 프레임 거리, 손, 좌우). 가까운 근거부터 자리를 정한다
+        for j, (side, t) in enumerate(zip(sides, ids[i])):
+            if basis == 2:
+                picks.append((-1, j, side))
+            elif t in votes:
+                near = sorted(votes[t], key=lambda v: abs(v[0] - i))[:SIDE_VOTES]
+                right = sum(v[1] for v in near) * 2 - len(near)
+                picks.append((abs(near[0][0] - i), j, near[0][1] if right == 0 else int(right > 0)))
+            elif side is not None:
+                picks.append((len(frames), j, side))
+            elif t in offsets:  # 화면은 반전 전이라 사용자의 왼쪽이 화면 오른쪽(x가 큰 쪽)
+                picks.append((len(frames), j, 0 if np.median(offsets[t]) > 0 else 1))
+        row = {"l_hand": None, "r_hand": None}
+        for _, j, side in sorted(picks):
+            if row[HAND_SIDES[side]] is not None:
+                side = 1 - side
+            row[HAND_SIDES[side]] = px[j]
+        out.append(row)
     return out
 
 
@@ -155,8 +235,8 @@ def shoulder_frame(body, width, height):
     return (ls + rs) / 2, width_px
 
 
-def preprocess_frame(frame, width, height):
-    """프레임 한 개 → 특징. 안 보이는 값은 0, mask 0."""
+def preprocess_frame(frame, width, height, hands=None):
+    """프레임 한 개 → 특징. 안 보이는 값은 0, mask 0. hands를 주지 않으면 이 프레임만 보고 좌우를 정한다."""
     hand_shape = np.zeros((2, N_HAND, 2))
     hand_angle = np.zeros((2, 15))
     position = np.zeros((2, 2))
@@ -169,7 +249,8 @@ def preprocess_frame(frame, width, height):
         if body_point(body, key, width, height) is not None:
             mask[2 * N_HAND + j] = 1
 
-    hands = assign_hands(body, frame.get("hands") or [], width, height)
+    if hands is None:
+        hands = assign_hands(body, frame.get("hands"), width, height)
     sf = shoulder_frame(body, width, height)
     for k, side in enumerate(HAND_SIDES):
         h = hands[side]
@@ -189,7 +270,8 @@ def preprocess_frame(frame, width, height):
 
 def preprocess_sequence(frames, width, height):
     """프레임 목록 → 재표본화 전 특징 (DTW용)."""
-    parts = [preprocess_frame(f, width, height) for f in frames]
+    hands = assign_sequence(frames, width, height)
+    parts = [preprocess_frame(f, width, height, h) for f, h in zip(frames, hands)]
     n = len(parts)
     return {
         "hand_shape_raw": np.array([p[0] for p in parts]).reshape(n, 2, N_HAND, 2),
