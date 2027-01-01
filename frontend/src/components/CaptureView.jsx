@@ -336,8 +336,9 @@ export default function CaptureView({ wordId, disabled = false, onCaptured, onRe
 
       {!hasRecorded && (
         <p className="tips">
-          어깨와 팔꿈치가 다 나오게 앉고, 손을 올렸을 때 손끝까지 화면 안에 들어오게 해 주세요. 창문을 등지지 말고 밝은
-          곳에서 촬영해 주세요. 촬영 시작을 누르면 {COUNTDOWN_S}초 뒤에 촬영이 시작돼요.
+          어깨와 팔꿈치가 다 나오게 앉고, 손을 올렸을 때 손끝까지 화면 안에 들어오게 해 주세요. 한 손 단어는 오른손으로
+          해 주세요. 창문을 등지지 말고 밝은 곳에서 촬영해 주세요. 촬영 시작을 누르면 {COUNTDOWN_S}초 뒤에 촬영이
+          시작돼요.
         </p>
       )}
 

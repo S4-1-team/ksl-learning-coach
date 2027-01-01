@@ -98,8 +98,17 @@ export default function App() {
     <main className="app">
       <h1>한국수어 학습 코치</h1>
       <p className="hint">
-        단어를 고르고 촬영하면 손 모양(수형)과 손 위치(수위)를 판정해요. 영상은 저장하거나 보내지 않아요.
+        단어를 고르고 촬영하면 손 모양(수형)과 손 위치(수위)를 판정해요. 한 손 단어는 오른손으로 해 주세요. 영상은
+        저장하거나 보내지 않아요.
         {USE_MOCK && <strong className="mock-tag"> 가짜 응답 모드</strong>}
+      </p>
+      {/* MediaPipe Tasks는 성능·사용 통계를 구글로 보낸다 (패키지 README Privacy Notice). 사용자에게 알려야 함 */}
+      <p className="privacy-note">
+        손 인식에는 구글 MediaPipe를 써요. MediaPipe는 성능·사용 통계를 구글로 보내지만, 영상과 손 좌표는 보내지
+        않아요.{' '}
+        <a href="https://policies.google.com/privacy" target="_blank" rel="noreferrer">
+          구글 개인정보처리방침
+        </a>
       </p>
 
       <div className="word-row">
