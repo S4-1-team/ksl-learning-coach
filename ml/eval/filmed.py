@@ -6,6 +6,9 @@
 - A는 서버의 judge_capture()를 그대로 부른다. 요청 형식 검사, 전처리, 임계값이 모두 서버와 같다
 - B에는 판정하는 손이 처음 보인 프레임부터 마지막으로 보인 프레임까지만 넣는다. 5초 촬영에는 손을 올리기 전과
   내린 뒤가 섞이는데, 학습 데이터(AI Hub)와 시범은 동작 구간만 잘라 둔 것이기 때문이다
+- 서버의 A처럼 시범에서 보이는 손만 판정한다. 그래서 사용자에게 보이는 손(active_hands, 위의 동작 구간 기준)이
+  시범과 달라도 빼지 않고 그대로 비교한다. 단, B는 두 손이 같은 쌍으로만 학습했으므로 학습 때는 없던 조건이다.
+  표마다 이런 표본의 개수와 파일 이름을 출력한다
 - 표는 두 개다. 표마다 A와 B가 같은 표본을 쓰고, 뺀 표본은 이유와 함께 출력한다
     1. A가 서비스처럼 보류하지 않은 표본
     2. 1에 UNCERTAIN(임계값 근처)을 더한 표본. A는 보류를 끄고 임계값만으로 맞음/틀림을 정한다.
@@ -17,6 +20,7 @@
 촬영 JSON, 라벨 CSV, 모델 파일은 저장소에 올리지 않는다.
 """
 import argparse
+import codecs
 import csv
 import io
 import json
@@ -47,32 +51,78 @@ HOLD_REASONS = ("BODY_NOT_VISIBLE", "HAND_NOT_VISIBLE", "TOO_FEW_FRAMES", "LOW_Q
 WORDS_FILE = ROOT / "server" / "app" / "words.json"
 
 
+def _decode(data):
+    """CSV 바이트 → 문자열. 엑셀의 CP949 CSV도 읽는다.
+
+    CP949 한글 2바이트가 우연히 올바른 UTF-8이면 U+0080~U+07FF 글자가 된다 ("철" → "ö"). 한글은 이 범위에 없으므로
+    이 범위 글자가 나오면 CP949로 본다.
+    """
+    if data.startswith(codecs.BOM_UTF8):
+        encodings = ("utf-8-sig",)
+    else:
+        encodings = ("utf-8", "cp949")
+    text = None
+    for encoding in encodings:
+        try:
+            decoded = data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+        if encoding != "utf-8" or not any("\u0080" <= c <= "\u07ff" for c in decoded):
+            return decoded
+        text = decoded  # CP949로 읽을 수 없으면 이것을 쓴다
+    if text is None:
+        raise ValueError("라벨 CSV의 인코딩을 알 수 없음 (UTF-8이나 CP949로 저장해야 함)")
+    return text
+
+
+def _csv_rows(text):
+    """완전히 빈 줄을 뺀 (줄 번호, 칸 목록). 칸의 앞뒤 공백은 지운다."""
+    reader = csv.reader(io.StringIO(text, newline=""), strict=True)
+    line = 1
+    try:
+        for row in reader:
+            cells = [c.strip() for c in row]
+            if any(cells):
+                yield line, cells
+            line = reader.line_num + 1
+    except csv.Error as exc:
+        raise ValueError(f"라벨 CSV {line}번째 줄: CSV 형식이 아님 ({exc})") from exc
+
+
+def _drop_empty_tail(cells, size=0):
+    """size칸을 넘는 부분에서 끝에 남은 빈칸을 지운다."""
+    while len(cells) > size and not cells[-1]:
+        cells = cells[:-1]
+    return cells
+
+
 def read_labels(path):
     """라벨 CSV → {파일 이름: {"signer", "labels": {요소: 정답}}}. 빈칸인 요소는 labels에 없다."""
-    data = Path(path).read_bytes()
-    try:
-        text = data.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        text = data.decode("cp949")  # 한글 윈도우 엑셀의 기본 CSV
-    reader = csv.DictReader(io.StringIO(text, newline=""))
-    lost = [c for c in LABEL_COLUMNS if c not in (reader.fieldnames or [])]
+    rows = _csv_rows(_decode(Path(path).read_bytes()))
+    line, header = next(rows, (1, []))
+    header = _drop_empty_tail(header)
+    repeated = [c or "(빈 이름)" for c, n in Counter(header).items() if n > 1]
+    if repeated:
+        raise ValueError(f"라벨 CSV {line}번째 줄: 같은 열이 두 번 있음: {', '.join(repeated)}")
+    lost = [c for c in LABEL_COLUMNS if c not in header]
     if lost:
-        raise ValueError(f"라벨 CSV에 없는 열: {', '.join(lost)}")
+        raise ValueError(f"라벨 CSV {line}번째 줄: 없는 열: {', '.join(lost)}")
     out = {}
-    for row in reader:
-        values = {c: (row[c] or "").strip() for c in LABEL_COLUMNS}
+    for line, cells in rows:
+        cells = _drop_empty_tail(cells, len(header))
+        if len(cells) != len(header):
+            raise ValueError(f"라벨 CSV {line}번째 줄: 칸이 {len(cells)}개인데 헤더는 {len(header)}개임")
+        values = dict(zip(header, cells))
         name = values["file"]
-        if not any(values.values()):
-            continue  # 엑셀이 남긴 빈 줄
         if not name:
-            raise ValueError(f"라벨 CSV {reader.line_num}번째 줄: file이 비어 있음")
+            raise ValueError(f"라벨 CSV {line}번째 줄: file이 비어 있음")
         if name in out:
-            raise ValueError(f"라벨 CSV에 같은 파일이 두 번 있음: {name}")
+            raise ValueError(f"라벨 CSV {line}번째 줄: 같은 파일이 두 번 있음: {name}")
         labels = {}
         for e in ELEMENTS:
             label = values[f"{e}_label"].lower()
             if label not in ("", "correct", "wrong"):
-                raise ValueError(f"라벨 CSV {reader.line_num}번째 줄: {e}_label은 correct, wrong, 빈칸 중 하나여야 함 ({label!r})")
+                raise ValueError(f"라벨 CSV {line}번째 줄: {e}_label은 correct, wrong, 빈칸 중 하나여야 함 ({label!r})")
             if label:
                 labels[e] = label
         out[name] = {"signer": values["signer"], "labels": labels}
@@ -95,21 +145,28 @@ def load_model(path):
 
 
 def _b_sample(user, reference):
-    """전처리한 두 동작 → 모델 B 표본. 학습 때의 조건만큼 겹치지 않으면 None."""
+    """전처리한 두 동작 → 모델 B 표본. 학습 때의 조건만큼 겹치지 않으면 None.
+
+    판정할 손(hands)은 시범의 손이다. user_hands는 동작 구간에서 사용자에게 보이는 손으로, 다른지 알리는 데만 쓴다.
+    """
     hands = active_hands(reference)
     span = _sign_span(user["mask_raw"], hands)
-    sample = {"user": _model_input({k: v[span] for k, v in user.items()}), "ref": _model_input(reference), "hands": hands}
+    user = {k: v[span] for k, v in user.items()}
+    sample = {"user": _model_input(user), "ref": _model_input(reference), "hands": hands, "user_hands": active_hands(user)}
     return sample if _enough_overlap(sample["user"], sample["ref"], hands) else None
 
 
 def judge_file(path, model, words):
-    """촬영 JSON 하나 → {"skip": 판정하지 못한 이유 또는 None, "hold": A 보류 사유, "A", "A_binary", "B"}.
+    """촬영 JSON 하나 → {"skip": 판정하지 못한 이유 또는 None, "hold": A 보류 사유, "A", "A_binary", "B", "hands_differ"}.
 
-    판정은 {요소: verdict}. A_binary는 거리를 잰 표본에만, B는 입력을 만들 수 있는 표본에만 있다.
+    판정은 {요소: verdict}. A_binary는 거리를 잰 표본에만, B와 hands_differ(사용자와 시범의 손이 다름)는 B의 입력을
+    만들 수 있는 표본에만 있다.
     """
     try:
         request = JudgeRequest.model_validate(json.loads(path.read_text(encoding="utf-8")))
-    except ValueError:  # JSON, 인코딩, 형식 오류
+    except OSError as exc:
+        return {"skip": f"파일을 읽지 못함 ({type(exc).__name__})"}
+    except (ValueError, RecursionError):  # JSON, 인코딩, 형식 오류
         return {"skip": "앱에서 저장한 촬영 JSON이 아님"}
     word, capture = request.word_id, request.capture
     if word not in words:  # word_id가 시범 파일 이름이 되므로 서버처럼 먼저 확인한다
@@ -130,12 +187,13 @@ def judge_file(path, model, words):
     sample = _b_sample(user, reference)
     if sample:
         out["B"] = {e: v[0] for e, v in train.predict(model, [sample], "diff").items()}
+        out["hands_differ"] = sample["user_hands"] != sample["hands"]
     return out
 
 
 def judge_folder(captures, labels, model, words):
     """폴더의 촬영 JSON과 라벨 CSV에 있는 파일을 모두 한 번씩 다룬다. → judge_file() 결과에 file, signer, labels를 더한 목록."""
-    files = {p.name: p for p in Path(captures).glob("*.json")}
+    files = {p.name: p for p in Path(captures).glob("*.json") if p.is_file()}
     records = []
     for name in sorted(files.keys() | labels.keys()):
         label = labels.get(name)
@@ -185,16 +243,24 @@ def _ratio(r):
     return f"{'-' if r['value'] is None else format(r['value'], '.1%')} ({r['numerator']}/{r['denominator']})"
 
 
+def _file_list(title, files):
+    return f"{title} {len(files)}개" + (f": {', '.join(files)}" if files else "")
+
+
 def _format_comparison(title, result):
     used, skipped = result["used"], result["skipped"]
     signers = Counter(r["signer"] or "(빈칸)" for r in used)
     lines = [f"\n[{title}]", f"비교한 표본 {len(used)}개"
              + (f" (촬영자별 {', '.join(f'{s} {n}' for s, n in sorted(signers.items()))})" if used else "")]
     lines.append(f"뺀 표본 {sum(map(len, skipped.values()))}개")
-    lines += [f"  {reason} {len(files)}개: {', '.join(files)}" for reason, files in sorted(skipped.items())]
+    lines += [f"  {_file_list(reason, files)}" for reason, files in sorted(skipped.items())]
+    lines.append(_file_list("사용자와 시범의 손이 다른 표본 (빼지 않고 시범의 손만 판정)",
+                            [r["file"] for r in used if r["hands_differ"]]))
     for e in ELEMENTS:
-        unknown = sum(e not in r["labels"] for r in used)
-        lines.append(f"{train.ELEMENT_NAMES[e]}" + (f" (라벨이 빈칸이라 뺀 표본 {unknown}개)" if unknown else ""))
+        lines.append(train.ELEMENT_NAMES[e])
+        unknown = [r["file"] for r in used if e not in r["labels"]]
+        if unknown:
+            lines.append("  " + _file_list("라벨이 빈칸이라 뺀 표본", unknown))
         for name in ("A", "B"):
             m = result["metrics"][e, name]
             balanced = train.balanced_accuracy(m)
