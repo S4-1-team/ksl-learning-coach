@@ -162,6 +162,38 @@ def test_rates_denominators_and_common_samples(mixed_records):
             assert [d for _, d in a] == [d for _, d in b]
 
 
+def judge_by_motion(model, samples, mode):
+    """모델 대신 쓰는 대역. 표본마다 시범과의 차이를 재서 판정하므로 파일마다 결과가 다르다."""
+    def far(sample, name, limit):
+        gap = np.linalg.norm(sample["user"][name][:, 1] - sample["ref"][name][:, 1], axis=-1).mean()
+        return "wrong" if gap > limit else "correct"
+
+    return {"shape": [far(s, "hand_shape", 0.1) for s in samples], "position": [far(s, "position", 0.5) for s in samples]}
+
+
+def test_b_verdicts_stay_with_their_files(captures, tmp_path, monkeypatch):
+    monkeypatch.setattr(train, "predict", judge_by_motion)
+    files = {  # 이름순: (동작, 수형 라벨, 수위 라벨). 순서를 뒤집으면 두 요소 모두 분자가 달라진다
+        "a": (GOOD, "correct", "correct"), "b": (GOOD, "correct", "correct"), "c": (GOOD, "correct", "correct"),
+        "d": (UNCERTAIN, "correct", "wrong"),  # B 대역은 수위 오류를 놓친다
+        "e": (BENT, "wrong", "correct"), "f": (FAR, "correct", "wrong"), "g": (FAR, "correct", "wrong"),
+    }
+    for name, (frames, _, _) in files.items():
+        write(captures, f"{name}.json", request(frames))
+    labels = filmed.read_labels(write_csv(tmp_path, *(f"{n}.json,a,{s},{p}" for n, (_, s, p) in files.items())))
+    records = filmed.judge_folder(captures, labels, None, WORDS)
+
+    def b_rates(uncertain):
+        metrics = filmed.compare(records, uncertain=uncertain)["metrics"]
+        return {(e, k): (metrics[e, "B"][k]["numerator"], metrics[e, "B"][k]["denominator"])
+                for e in filmed.ELEMENTS for k in ("detection_rate", "false_alarm_rate")}
+
+    assert b_rates(False) == {("shape", "detection_rate"): (1, 1), ("shape", "false_alarm_rate"): (0, 5),
+                              ("position", "detection_rate"): (2, 2), ("position", "false_alarm_rate"): (0, 4)}
+    assert b_rates(True) == {("shape", "detection_rate"): (1, 1), ("shape", "false_alarm_rate"): (0, 6),
+                             ("position", "detection_rate"): (2, 3), ("position", "false_alarm_rate"): (0, 4)}
+
+
 def test_report_lines(mixed_records):
     report = filmed.format_report(mixed_records, {"input": "diff", "seed": 0})
     first, second = (part.splitlines()[1:] for part in report.split("\n\n[")[1:])
