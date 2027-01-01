@@ -38,6 +38,16 @@ h1 {
   font-size: 0.9rem;
 }
 
+.privacy-note {
+  margin: -8px 0 16px;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.privacy-note a {
+  color: inherit;
+}
+
 .stage {
   position: relative;
   background: #000;
