@@ -2,6 +2,9 @@
 
 - 촬영 JSON: 앱의 "키포인트 JSON 저장"으로 받은 파일. 한 폴더에 모아 둔다 (하위 폴더는 보지 않음)
 - 라벨 CSV: file, signer, shape_label, position_label. 라벨은 correct 또는 wrong, 모르면 빈칸
+- 라벨 CSV는 엑셀의 "CSV UTF-8(쉼표로 분리)"로 저장한다. CP949도 읽지만, UTF-8과 구별할 수 없으면 오류로 멈춘다
+- word_id와 capture가 같은 파일(같은 촬영을 다시 저장한 것, session_id만 다름)은 이름순으로 첫 파일만 쓴다.
+  촬영자나 라벨이 서로 다르면 어느 쪽이 맞는지 알 수 없으므로 오류로 멈춘다
 - 시범은 server/app/references, 단어는 JSON의 word_id
 - A는 서버의 judge_capture()를 그대로 부른다. 요청 형식 검사, 전처리, 임계값이 모두 서버와 같다
 - B에는 판정하는 손이 처음 보인 프레임부터 마지막으로 보인 프레임까지만 넣는다. 5초 촬영에는 손을 올리기 전과
@@ -22,6 +25,7 @@
 import argparse
 import codecs
 import csv
+import hashlib
 import io
 import json
 import pickle
@@ -52,27 +56,24 @@ WORDS_FILE = ROOT / "server" / "app" / "words.json"
 
 
 def _decode(data):
-    """CSV 바이트 → 문자열. 엑셀의 CP949 CSV도 읽는다.
+    """CSV 바이트 → 문자열. 엑셀의 CP949 CSV도 읽는다. 어느 쪽인지 알 수 없으면 추측하지 않고 ValueError.
 
-    CP949 한글 2바이트가 우연히 올바른 UTF-8이면 U+0080~U+07FF 글자가 된다 ("철" → "ö"). 한글은 이 범위에 없으므로
-    이 범위 글자가 나오면 CP949로 본다.
+    CP949 한글 2바이트가 우연히 올바른 UTF-8이면 U+0080~U+07FF 글자가 된다 ("철" → "ö"). 이때 U+0800 이상
+    글자(UTF-8로 저장한 한글 등)는 나오지 않으므로, 하나라도 있으면 UTF-8이 맞다.
     """
     if data.startswith(codecs.BOM_UTF8):
         encodings = ("utf-8-sig",)
     else:
         encodings = ("utf-8", "cp949")
-    text = None
     for encoding in encodings:
         try:
-            decoded = data.decode(encoding)
+            text = data.decode(encoding)
         except UnicodeDecodeError:
             continue
-        if encoding != "utf-8" or not any("\u0080" <= c <= "\u07ff" for c in decoded):
-            return decoded
-        text = decoded  # CP949로 읽을 수 없으면 이것을 쓴다
-    if text is None:
-        raise ValueError("라벨 CSV의 인코딩을 알 수 없음 (UTF-8이나 CP949로 저장해야 함)")
-    return text
+        if encoding == "utf-8" and any("\u0080" <= c <= "\u07ff" for c in text) and not any(c >= "\u0800" for c in text):
+            break
+        return text
+    raise ValueError('라벨 CSV의 인코딩을 알 수 없음. 엑셀에서 "CSV UTF-8(쉼표로 분리)"로 다시 저장해야 함')
 
 
 def _csv_rows(text):
@@ -139,6 +140,8 @@ def load_model(path):
             raise ValueError("모델 출력 순서가 지금 코드와 다름")
         model = ModelB(saved["state_dict"]["conv.0.weight"].shape[1])
         model.load_state_dict(saved["state_dict"])
+        if not all(v.isfinite().all() for v in model.state_dict().values()):
+            raise ValueError("모델 가중치에 NaN이나 무한대가 있음. 다시 학습해야 함")
     except (KeyError, TypeError, RuntimeError, EOFError, pickle.UnpicklingError) as exc:
         raise ValueError(f"train.py --save로 저장한 모델 파일이 아님 ({type(exc).__name__})") from exc
     return model, saved
@@ -156,18 +159,22 @@ def _b_sample(user, reference):
     return sample if _enough_overlap(sample["user"], sample["ref"], hands) else None
 
 
-def judge_file(path, model, words):
-    """촬영 JSON 하나 → {"skip": 판정하지 못한 이유 또는 None, "hold": A 보류 사유, "A", "A_binary", "B", "hands_differ"}.
+def read_request(path):
+    """촬영 JSON → (판정 요청, None). 읽을 수 없으면 (None, 이유)."""
+    try:
+        return JudgeRequest.model_validate(json.loads(path.read_text(encoding="utf-8"))), None
+    except OSError as exc:
+        return None, f"파일을 읽지 못함 ({type(exc).__name__})"
+    except (ValueError, RecursionError):  # JSON, 인코딩, 형식 오류
+        return None, "앱에서 저장한 촬영 JSON이 아님"
+
+
+def judge_request(request, model, words):
+    """판정 요청 하나 → {"skip": 판정하지 못한 이유 또는 None, "hold": A 보류 사유, "A", "A_binary", "B", "hands_differ"}.
 
     판정은 {요소: verdict}. A_binary는 거리를 잰 표본에만, B와 hands_differ(사용자와 시범의 손이 다름)는 B의 입력을
     만들 수 있는 표본에만 있다.
     """
-    try:
-        request = JudgeRequest.model_validate(json.loads(path.read_text(encoding="utf-8")))
-    except OSError as exc:
-        return {"skip": f"파일을 읽지 못함 ({type(exc).__name__})"}
-    except (ValueError, RecursionError):  # JSON, 인코딩, 형식 오류
-        return {"skip": "앱에서 저장한 촬영 JSON이 아님"}
     word, capture = request.word_id, request.capture
     if word not in words:  # word_id가 시범 파일 이름이 되므로 서버처럼 먼저 확인한다
         return {"skip": "단어 목록에 없는 word_id"}
@@ -192,19 +199,30 @@ def judge_file(path, model, words):
 
 
 def judge_folder(captures, labels, model, words):
-    """폴더의 촬영 JSON과 라벨 CSV에 있는 파일을 모두 한 번씩 다룬다. → judge_file() 결과에 file, signer, labels를 더한 목록."""
+    """폴더의 촬영 JSON과 라벨 CSV에 있는 파일을 모두 한 번씩 다룬다. → judge_request() 결과에 file, signer, labels를 더한 목록.
+
+    같은 촬영을 다시 저장한 파일끼리 촬영자나 라벨이 다르면 ValueError.
+    """
     files = {p.name: p for p in Path(captures).glob("*.json") if p.is_file()}
-    records = []
+    records, first = [], {}  # first: 촬영 내용 → 그 내용이 처음 나온 파일 이름
     for name in sorted(files.keys() | labels.keys()):
         label = labels.get(name)
         if label is None:
             result = {"skip": "라벨 CSV에 없는 파일"}
         elif name not in files:
             result = {"skip": "촬영 폴더에 없는 파일"}
-        elif not label["labels"]:
-            result = {"skip": "라벨이 모두 빈칸"}
         else:
-            result = judge_file(files[name], model, words)
+            request, reason = read_request(files[name])
+            if request:
+                key = request.word_id, hashlib.sha256(request.capture.model_dump_json().encode()).digest()
+                same = first.setdefault(key, name)
+                if labels[same] != label:
+                    raise ValueError(f"같은 촬영을 다시 저장한 파일인데 촬영자나 라벨이 다름: {same}, {name}")
+                if same != name:
+                    reason = "같은 촬영을 다시 저장한 파일"
+                elif not label["labels"]:
+                    reason = "라벨이 모두 빈칸"
+            result = {"skip": reason} if reason else judge_request(request, model, words)
         records.append({"file": name, **(label or {"signer": "", "labels": {}}), **result})
     return records
 
@@ -292,9 +310,10 @@ def main(argv=None):
     try:
         labels = read_labels(a.labels)
         model, saved = load_model(a.model)
+        records = judge_folder(a.captures, labels, model, load_tags(WORDS_FILE))
     except (OSError, ValueError) as exc:
         ap.error(str(exc))
-    print(format_report(judge_folder(a.captures, labels, model, load_tags(WORDS_FILE)), saved))
+    print(format_report(records, saved))
 
 
 if __name__ == "__main__":

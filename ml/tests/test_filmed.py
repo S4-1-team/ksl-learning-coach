@@ -1,4 +1,5 @@
 """팀 촬영본 평가 테스트. 촬영 JSON과 시범은 모두 가짜 좌표, 모델은 출력을 정해 둔 것이다."""
+import itertools
 import json
 from pathlib import Path
 
@@ -40,8 +41,13 @@ def both_hands(frames):
     return [{**f, "hands": [*f["hands"], {"points": make_hand((0.625, 0.6)), "score": 0.95}]} for f in frames]
 
 
+STARTS = itertools.count()
+
+
 def request(frames, word="w01"):
-    frames = [{"t": i * 33, **f} for i, f in enumerate(frames)]
+    """부를 때마다 시작 시각(판정에는 안 쓰임)이 달라서, 같은 동작이어도 다른 촬영이다."""
+    start = next(STARTS)
+    frames = [{"t": start + i * 33, **f} for i, f in enumerate(frames)]
     return {"word_id": word, "session_id": "test", "capture": {"fps": 30, "width": W, "height": H, "frames": frames}}
 
 
@@ -104,6 +110,12 @@ def write(folder, name, body):
     (folder / name).write_text(body if isinstance(body, str) else json.dumps(body), encoding="utf-8")
 
 
+def judge_one(path):
+    capture, reason = filmed.read_request(path)
+    assert reason is None
+    return filmed.judge_request(capture, fixed_model(), WORDS)
+
+
 def write_csv(folder, *rows, encoding="utf-8"):
     path = folder / "labels.csv"
     path.write_bytes((HEADER + "\n".join(rows) + "\n").encode(encoding))
@@ -115,7 +127,7 @@ def test_a_is_the_server_judgement(captures, frames):
     body = request(frames)
     write(captures, "x.json", body)
     served = judging.judge_capture("w01", filmed.JudgeRequest.model_validate(body).capture)
-    got = filmed.judge_file(captures / "x.json", fixed_model(), WORDS)
+    got = judge_one(captures / "x.json")
     assert got["hold"] == served["hold_reason"]
     assert got["A"] == {e: served[e]["verdict"] for e in filmed.ELEMENTS}
     if served["hold_reason"] is None:  # 보류가 아니면 보류를 꺼도 판정이 같다 (임계값이 서버와 같음)
@@ -194,6 +206,65 @@ def test_b_verdicts_stay_with_their_files(captures, tmp_path, monkeypatch):
                              ("position", "detection_rate"): (2, 3), ("position", "false_alarm_rate"): (0, 4)}
 
 
+def test_b_is_predicted_with_diff_input(captures, monkeypatch):
+    modes, predict = [], train.predict
+    monkeypatch.setattr(train, "predict", lambda model, samples, mode: modes.append(mode) or predict(model, samples, mode))
+    write(captures, "x.json", request(GOOD))
+    judge_one(captures / "x.json")
+    assert modes == ["diff"]  # user_only와 ref_only도 채널 수가 같아서 잘못 넣어도 오류가 나지 않는다
+
+
+@pytest.mark.parametrize("element, below, above", [
+    ("shape", make_sign(bend=0.134), make_sign(bend=0.149)),
+    ("position", moved(0.0753), moved(0.0832)),
+])
+def test_binary_a_uses_the_threshold_of_each_element(captures, tmp_path, element, below, above):
+    """표 2의 A: 임계값 바로 아래는 correct, 바로 위는 wrong."""
+    write(captures, "below.json", request(below))
+    write(captures, "above.json", request(above))
+    wrong = ",".join("wrong" if e == element else "correct" for e in filmed.ELEMENTS)
+    labels = filmed.read_labels(write_csv(tmp_path, "below.json,a,correct,correct", f"above.json,a,{wrong}"))
+    records = filmed.judge_folder(captures, labels, fixed_model(), WORDS)
+    assert [r["hold"] for r in records] == ["UNCERTAIN"] * 2  # 둘 다 임계값의 ±10% 안
+    assert filmed.compare(records, uncertain=False)["used"] == []
+    metrics = filmed.compare(records, uncertain=True)["metrics"]
+    for e in filmed.ELEMENTS:
+        m = metrics[e, "A"]
+        got = [(m[k]["numerator"], m[k]["denominator"]) for k in ("detection_rate", "false_alarm_rate")]
+        assert got == ([(1, 1), (0, 1)] if e == element else [(0, 0), (0, 2)])
+
+
+def test_resaved_capture_is_used_once(captures, tmp_path):
+    body = request(GOOD)
+    write(captures, "b.json", body)
+    write(captures, "a.json", {**body, "session_id": "다른 값"})
+    write(captures, "c.json", body)
+    write(captures, "other_word.json", {**body, "word_id": "w02"})
+    write(captures, "other_take.json", request(GOOD))
+    names = ("a", "b", "c", "other_word", "other_take")
+    labels = filmed.read_labels(write_csv(tmp_path, *(f"{n}.json,a,correct,correct" for n in names)))
+    records = filmed.judge_folder(captures, labels, fixed_model(), WORDS)
+    for uncertain in (False, True):
+        result = filmed.compare(records, uncertain=uncertain)
+        assert [r["file"] for r in result["used"]] == ["a.json", "other_take.json"]
+        assert result["skipped"] == {"같은 촬영을 다시 저장한 파일": ["b.json", "c.json"], "시범이 없는 단어": ["other_word.json"]}
+    assert "같은 촬영을 다시 저장한 파일 2개: b.json, c.json" in filmed.format_report(records, {"input": "diff"})
+
+
+@pytest.mark.parametrize("second", ["b,correct,correct", "a,wrong,correct", "a,correct,", "a,,"])
+def test_resaved_capture_with_other_labels_is_error(captures, tmp_path, capsys, second):
+    body = request(GOOD)
+    write(captures, "x1.json", body)
+    write(captures, "x2.json", body)
+    path = write_csv(tmp_path, "x1.json,a,correct,correct", f"x2.json,{second}")
+    with pytest.raises(ValueError, match="다름: x1.json, x2.json"):
+        filmed.judge_folder(captures, filmed.read_labels(path), fixed_model(), WORDS)
+    with pytest.raises(SystemExit):
+        filmed.main(["--captures", str(captures), "--labels", str(path),
+                     "--model", str(save_model(tmp_path / "b.pt", fixed_model()))])
+    assert "x1.json, x2.json" in capsys.readouterr().err
+
+
 def test_report_lines(mixed_records):
     report = filmed.format_report(mixed_records, {"input": "diff", "seed": 0})
     first, second = (part.splitlines()[1:] for part in report.split("\n\n[")[1:])
@@ -224,7 +295,7 @@ def test_report_lines(mixed_records):
 def test_b_gets_user_reference_and_reference_hands(captures, b_samples, reference, frames, hands):
     set_reference(reference)
     write(captures, "x.json", request(frames))
-    got = filmed.judge_file(captures / "x.json", fixed_model(), WORDS)
+    got = judge_one(captures / "x.json")
     [sample] = b_samples
     assert sample["hands"] == hands and got["hands_differ"] is False
     assert_same_side(sample["user"], frames)
@@ -292,7 +363,7 @@ def test_every_skipped_file_has_a_reason(captures, tmp_path, monkeypatch):
 def test_b_ignores_time_before_and_after_the_sign(captures, b_samples):
     write(captures, "a.json", request(GOOD))
     write(captures, "b.json", request([IDLE] * 40 + GOOD + [IDLE] * 40))
-    a, b = (filmed.judge_file(captures / f"{n}.json", fixed_model(), WORDS) for n in "ab")
+    a, b = (judge_one(captures / f"{n}.json") for n in "ab")
     assert a["hold"] is b["hold"] is None and a["B"] == b["B"]
     plain, padded = (make_input(s, "diff") for s in b_samples)
     assert (plain == padded).all() and plain.shape[1] == RESAMPLE_T
@@ -306,12 +377,20 @@ def test_labels_from_excel(tmp_path, encoding):
         "b.json": {"signer": "", "labels": {"shape": "wrong", "position": "wrong"}}}
 
 
-def test_cp949_that_looks_like_utf8(tmp_path):
-    assert "철".encode("cp949").decode("utf-8") == "ö"  # UTF-8로도 읽혀서 오류가 나지 않는다
-    for encoding in ("cp949", "utf-8", "utf-8-sig"):
-        assert filmed.read_labels(write_csv(tmp_path, "a.json,철,wrong,", encoding=encoding))["a.json"]["signer"] == "철"
-    path = write_csv(tmp_path, "a.json,ö,wrong,", encoding="utf-8-sig")  # BOM이 있으면 UTF-8이 확실하다
-    assert filmed.read_labels(path)["a.json"]["signer"] == "ö"
+def test_symbols_in_korean_csv(tmp_path):
+    for encoding in ("utf-8", "utf-8-sig", "cp949"):
+        path = tmp_path / "labels.csv"
+        path.write_bytes("file,signer,shape_label,position_label,메모\na.json,철,wrong,,손목을 90°로 꺾음\n".encode(encoding))
+        assert filmed.read_labels(path) == {"a.json": {"signer": "철", "labels": {"shape": "wrong"}}}
+
+
+@pytest.mark.parametrize("signer, encoding", [("철", "cp949"), ("José", "utf-8")])
+def test_ambiguous_encoding_is_error(tmp_path, signer, encoding):
+    assert "철".encode("cp949").decode("utf-8") == "ö"  # CP949인데 UTF-8로도 읽힌다
+    with pytest.raises(ValueError, match=r"CSV UTF-8\(쉼표로 분리\)"):
+        filmed.read_labels(write_csv(tmp_path, f"a.json,{signer},wrong,", encoding=encoding))
+    path = write_csv(tmp_path, f"a.json,{signer},wrong,", encoding="utf-8-sig")  # BOM이 있으면 UTF-8이 확실하다
+    assert filmed.read_labels(path)["a.json"]["signer"] == signer
 
 
 def test_unknown_encoding_is_error(tmp_path):
@@ -372,6 +451,15 @@ def test_only_diff_model_files_are_loaded(tmp_path):
     for name in ("text.pt", "list.pt"):
         with pytest.raises(ValueError, match="모델 파일이 아님"):
             filmed.load_model(tmp_path / name)
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_model_with_broken_weights_is_error(tmp_path, value):
+    model = fixed_model()
+    with torch.no_grad():
+        model.conv[2].weight[0, 0, 0] = value
+    with pytest.raises(ValueError, match="NaN이나 무한대"):
+        filmed.load_model(save_model(tmp_path / "broken.pt", model))
 
 
 def test_command_line(captures, tmp_path, capsys):
