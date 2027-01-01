@@ -105,9 +105,11 @@ export function createGuestStore(storage, key) {
     },
     clear() {
       memory = []
-      if (!persistent) return []
+      // 저장에 실패해 persistent가 false여도 저장소에는 옛 기록이 남아 있으므로 지운다 (안 지우면 새로고침 때 다시 나옴)
+      if (!storage) return []
       try {
         storage.removeItem(key)
+        persistent = true // 지워서 공간이 생겼으니 다음 기록부터 다시 저장해 본다. 또 실패하면 write가 false로 돌린다
       } catch {
         persistent = false
       }
