@@ -2,7 +2,8 @@
 
 - 촬영 JSON: 앱의 "키포인트 JSON 저장"으로 받은 파일. 한 폴더에 모아 둔다 (하위 폴더는 보지 않음)
 - 라벨 CSV: file, signer, shape_label, position_label. 라벨은 correct 또는 wrong, 모르면 빈칸
-- 라벨 CSV는 엑셀의 "CSV UTF-8(쉼표로 분리)"로 저장한다. CP949도 읽지만, UTF-8과 구별할 수 없으면 오류로 멈춘다
+- 라벨 CSV는 엑셀의 "CSV UTF-8(쉼표로 분리)"로 저장한다(BOM이 붙어 UTF-8이 확실하다). BOM이 없으면 UTF-8과 CP949로
+  각각 읽어 보고, 둘 다 읽히는데 결과가 다르면 오류로 멈춘다
 - word_id와 capture가 같은 파일(같은 촬영을 다시 저장한 것, session_id만 다름)은 이름순으로 첫 파일만 쓴다.
   촬영자나 라벨이 서로 다르면 어느 쪽이 맞는지 알 수 없으므로 오류로 멈춘다
 - 시범은 server/app/references, 단어는 JSON의 word_id
@@ -56,24 +57,22 @@ WORDS_FILE = ROOT / "server" / "app" / "words.json"
 
 
 def _decode(data):
-    """CSV 바이트 → 문자열. 엑셀의 CP949 CSV도 읽는다. 어느 쪽인지 알 수 없으면 추측하지 않고 ValueError.
+    """CSV 바이트 → 문자열. BOM이 없으면 UTF-8과 CP949로 각각 읽어 보고, 결과가 하나로 정해질 때만 돌려준다.
 
-    CP949 한글 2바이트가 우연히 올바른 UTF-8이면 U+0080~U+07FF 글자가 된다 ("철" → "ö"). 이때 U+0800 이상
-    글자(UTF-8로 저장한 한글 등)는 나오지 않으므로, 하나라도 있으면 UTF-8이 맞다.
+    CP949 한글이 우연히 올바른 UTF-8이거나 그 반대일 수 있다 ("철"의 CP949 바이트는 UTF-8로 "ö").
+    둘 다 읽히는데 결과가 다르면 어느 쪽인지 추측하지 않고 ValueError.
     """
-    if data.startswith(codecs.BOM_UTF8):
-        encodings = ("utf-8-sig",)
-    else:
-        encodings = ("utf-8", "cp949")
+    encodings = ("utf-8-sig",) if data.startswith(codecs.BOM_UTF8) else ("utf-8", "cp949")
+    texts = set()
     for encoding in encodings:
         try:
-            text = data.decode(encoding)
+            texts.add(data.decode(encoding))
         except UnicodeDecodeError:
-            continue
-        if encoding == "utf-8" and any("\u0080" <= c <= "\u07ff" for c in text) and not any(c >= "\u0800" for c in text):
-            break
-        return text
-    raise ValueError('라벨 CSV의 인코딩을 알 수 없음. 엑셀에서 "CSV UTF-8(쉼표로 분리)"로 다시 저장해야 함')
+            pass
+    if len(texts) == 1:
+        return texts.pop()
+    problem = "UTF-8과 CP949로 모두 읽히는데 내용이 서로 다름" if texts else "읽을 수 없는 글자가 있음"
+    raise ValueError(f'라벨 CSV의 인코딩을 알 수 없음 ({problem}). 엑셀에서 "CSV UTF-8(쉼표로 분리)"로 다시 저장해야 함')
 
 
 def _csv_rows(text):

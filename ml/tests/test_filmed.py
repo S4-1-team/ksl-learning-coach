@@ -371,39 +371,62 @@ def test_b_ignores_time_before_and_after_the_sign(captures, b_samples):
 
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "cp949"])
 def test_labels_from_excel(tmp_path, encoding):
-    path = write_csv(tmp_path, "a.json,민기, Correct ,", ",,,", "b.json,,WRONG,wrong", encoding=encoding)
+    path = write_csv(tmp_path, "a.json,최민기, Correct ,", ",,,", "b.json,,WRONG,wrong", encoding=encoding)
     assert filmed.read_labels(path) == {
-        "a.json": {"signer": "민기", "labels": {"shape": "correct"}},
+        "a.json": {"signer": "최민기", "labels": {"shape": "correct"}},
         "b.json": {"signer": "", "labels": {"shape": "wrong", "position": "wrong"}}}
 
 
-def test_symbols_in_korean_csv(tmp_path):
-    for encoding in ("utf-8", "utf-8-sig", "cp949"):
-        path = tmp_path / "labels.csv"
-        path.write_bytes("file,signer,shape_label,position_label,메모\na.json,철,wrong,,손목을 90°로 꺾음\n".encode(encoding))
-        assert filmed.read_labels(path) == {"a.json": {"signer": "철", "labels": {"shape": "wrong"}}}
+@pytest.mark.parametrize("signer, memo, without_bom", [("최민기", "손목을 90°로 꺾음", "읽음"), ("민기", "90°", "오류")])
+def test_symbols_in_korean_csv(signer, memo, without_bom):
+    text = f"file,signer,shape_label,position_label,메모\na.json,{signer},wrong,,{memo}\n"
+    for encoding in ("utf-8-sig", "cp949"):
+        assert filmed._decode(text.encode(encoding)) == text
+    try:  # BOM 없는 UTF-8은 오류일 수 있지만, 다른 글자로 읽히면 안 된다
+        assert filmed._decode(text.encode("utf-8")) == text
+        result = "읽음"
+    except ValueError:
+        result = "오류"
+    assert result == without_bom  # 두 경우를 모두 확인하는지
 
 
-@pytest.mark.parametrize("signer, encoding", [("철", "cp949"), ("José", "utf-8")])
-def test_ambiguous_encoding_is_error(tmp_path, signer, encoding):
-    assert "철".encode("cp949").decode("utf-8") == "ö"  # CP949인데 UTF-8로도 읽힌다
-    with pytest.raises(ValueError, match=r"CSV UTF-8\(쉼표로 분리\)"):
-        filmed.read_labels(write_csv(tmp_path, f"a.json,{signer},wrong,", encoding=encoding))
-    path = write_csv(tmp_path, f"a.json,{signer},wrong,", encoding="utf-8-sig")  # BOM이 있으면 UTF-8이 확실하다
-    assert filmed.read_labels(path)["a.json"]["signer"] == signer
+@pytest.mark.parametrize("row, encoding", [
+    ("a.json,철,wrong,", "cp949"),  # UTF-8로는 "ö"
+    ("철.json,\uf9e1경남,wrong,", "cp949"),  # 호환용 한자 李. UTF-8로는 "ö.json,찰泲"
+    ("a.json,José,wrong,", "utf-8"),  # CP949로는 "Jos챕"
+])
+def test_ambiguous_encoding_is_error(tmp_path, row, encoding):
+    data = row.encode(encoding)
+    assert data.decode("utf-8") != data.decode("cp949")
+    with pytest.raises(ValueError, match=r"서로 다름.*CSV UTF-8\(쉼표로 분리\)"):
+        filmed.read_labels(write_csv(tmp_path, row, encoding=encoding))
+    name, signer = row.split(",")[:2]
+    path = write_csv(tmp_path, row, encoding="utf-8-sig")  # BOM이 있으면 UTF-8이 확실하다
+    assert filmed.read_labels(path)[name]["signer"] == signer
+
+
+@pytest.mark.parametrize("names, encoding", [
+    (["Иван", "Δx"], "utf-8"),
+    (["최민기", "이승혜", "이서현", "최재혁"], "cp949"),
+])
+def test_names_without_bom(tmp_path, names, encoding):
+    for group in ([n] for n in names), [names]:  # 한 명씩, 모두 함께
+        for signers in group:
+            path = write_csv(tmp_path, *(f"{i}.json,{n},wrong," for i, n in enumerate(signers)), encoding=encoding)
+            assert [v["signer"] for v in filmed.read_labels(path).values()] == signers
 
 
 def test_unknown_encoding_is_error(tmp_path):
     for data in (b"\xff\xff", b"\xef\xbb\xbf\xff"):
         (tmp_path / "labels.csv").write_bytes(data)
-        with pytest.raises(ValueError, match="인코딩"):
+        with pytest.raises(ValueError, match="읽을 수 없는 글자"):
             filmed.read_labels(tmp_path / "labels.csv")
 
 
 def test_empty_columns_at_the_end_and_blank_lines_are_allowed(tmp_path):
     path = tmp_path / "labels.csv"
     path.write_text("\nfile,signer,shape_label,position_label,memo,,\n\na.json,a,wrong,,,,,,\n,,,\nb.json,b,,wrong,메모\n",
-                    encoding="utf-8")
+                    encoding="utf-8-sig")
     assert filmed.read_labels(path) == {"a.json": {"signer": "a", "labels": {"shape": "wrong"}},
                                         "b.json": {"signer": "b", "labels": {"position": "wrong"}}}
 
