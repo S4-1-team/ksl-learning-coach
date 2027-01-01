@@ -125,6 +125,32 @@ test('기록 지우기', () => {
   assert.deepEqual(createGuestStore(storage, key).list(), [])
 })
 
+test('저장에 실패한 뒤 기록을 지워도 새로고침하면 옛 기록이 다시 나오지 않음', () => {
+  const storage = fakeStorage()
+  const key = storageKey('development')
+  const store = createGuestStore(storage, key)
+  store.add(attempt())
+  // 저장 공간이 꽉 참 → 이번 창에서만 기록
+  const setItem = storage.setItem
+  storage.setItem = () => {
+    throw new Error('QuotaExceededError')
+  }
+  store.add(attempt({ word_id: 'w02' }))
+  assert.equal(store.persistent, false)
+
+  storage.setItem = setItem
+  store.clear()
+  assert.deepEqual(createGuestStore(storage, key).list(), [])
+
+  // 지운 뒤에는 다시 저장됨
+  assert.equal(store.persistent, true)
+  store.add(attempt({ word_id: 'w03' }))
+  assert.deepEqual(
+    createGuestStore(storage, key).list().map((a) => a.word_id),
+    ['w03'],
+  )
+})
+
 test('저장한 기록을 그대로 summarize에 넣으면 공통 테스트 케이스와 같은 요약', () => {
   const cases = JSON.parse(readFileSync(new URL('../../../shared/policy_cases.json', import.meta.url), 'utf-8'))
   for (const c of cases.summarize_cases) {
